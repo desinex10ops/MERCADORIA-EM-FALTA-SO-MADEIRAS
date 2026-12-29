@@ -2,14 +2,16 @@ import React, { useState } from 'react';
 import Layout from '../components/Layout';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
-import { AlertTriangle, PackageSearch, Activity, CheckCircle, Truck, Clock, Trophy, X, Users, UserPlus, Trash2, History, Send, Share2, DollarSign, CheckCheck, Sparkles, Building2, Copy, TrendingDown, FileCode } from 'lucide-react';
+import { AlertTriangle, PackageSearch, Activity, CheckCircle, Truck, Clock, Trophy, X, Users, UserPlus, Trash2, History, Send, Share2, DollarSign, CheckCheck, Sparkles, Building2, Copy, TrendingDown, FileCode, Repeat, RefreshCw } from 'lucide-react';
 import { format, parseISO, differenceInDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import DanfeModal from '../components/DanfeModal';
+import QuoteSimulationPanel from '../components/QuoteSimulationPanel';
 
 export default function BuyerDashboard() {
-  const { records, purchases, suppliers, supplierQuotes, approveCheapestQuotes, economyHistory, updateRecordStatus, markAsArrived, getProductPriceStats, getProductPriceHistory, addPurchase, addRecord, addMultipleSupplierQuotes, clearSupplierQuotes } = useData();
+  const { records, purchases, suppliers, supplierQuotes, approveCheapestQuotes, economyHistory, updateRecordStatus, markAsArrived, getProductPriceStats, getProductPriceHistory, addPurchase, addRecord, addMultipleSupplierQuotes, clearSupplierQuotes, isItemRemovedFromShortage, refreshSupplierQuotes } = useData();
   const { user, users, registerUser, deleteUser } = useAuth();
+  const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
   
   const [filterStatus, setFilterStatus] = useState('Todos');
   const [filterUrgency, setFilterUrgency] = useState('Todos');
@@ -63,7 +65,7 @@ export default function BuyerDashboard() {
   };
 
   // Dashboard Stats
-  const activeRecords = records.filter(r => !r.chegou);
+  const activeRecords = records.filter(r => !isItemRemovedFromShortage(r));
   const totalFaltas = activeRecords.length;
   const totalUrgentes = activeRecords.filter(r => r.urgencia === 'Alta').length;
   const aCaminho = activeRecords.filter(r => r.status_compra === 'A caminho').length;
@@ -175,7 +177,9 @@ export default function BuyerDashboard() {
       alert('Nenhum item pendente para cotar.');
       return;
     }
-    const url = `${window.location.origin}/cotacao-fornecedor?items=${idsToQuote.join(',')}`;
+    const storeParam = encodeURIComponent(user?.loja || 'Só Madeiras');
+    const quoteId = `quote_${Date.now()}`;
+    const url = `${window.location.origin}/cotacao-fornecedor?items=${idsToQuote.join(',')}&store=${storeParam}&id=${quoteId}`;
     setGeneratedQuoteUrl(url);
     setShowQuoteModal(true);
   };
@@ -261,6 +265,73 @@ export default function BuyerDashboard() {
 
     addMultipleSupplierQuotes(quotesToSubmit);
     setQuoteSuccessMsg('5 Orçamentos de teste gerados com sucesso! Cada fornecedor venceu em produtos diferentes.');
+    setTimeout(() => setQuoteSuccessMsg(''), 4000);
+  };
+
+  const handleGenerate3DemoQuotes = () => {
+    const suppliersDemo = [
+      { name: 'ATACADÃO MADEIRAS (TESTE)', representativeName: 'João', phone: '(79) 99811-2233', delivery: '2027-01-05', paymentTerms: '30/60 DDL', minOrderValue: 300 },
+      { name: 'DISTRIBUIDORA ESTÂNCIA (TESTE)', representativeName: 'Carlos', phone: '(79) 99122-4455', delivery: '2027-01-06', paymentTerms: '28 DDL', minOrderValue: 250 },
+      { name: 'MEGA FORNECIMENTOS (TESTE)', representativeName: 'Luciana', phone: '(79) 98877-6655', delivery: '2027-01-04', paymentTerms: 'À vista / PIX', minOrderValue: 200 }
+    ];
+
+    const fallbackSampleItems = [
+      { id: 'demo_item_1', produto_nome: 'Viga de Madeira 6x12 - 3m', setor: 'Madeiras', quantidade_atual: 0, quantidade_ideal: 20 },
+      { id: 'demo_item_2', produto_nome: 'Tábua Pinus 30cm x 3m', setor: 'Madeiras', quantidade_atual: 5, quantidade_ideal: 50 },
+      { id: 'demo_item_3', produto_nome: 'Cimento CP-II 50kg', setor: 'Construção', quantidade_atual: 10, quantidade_ideal: 100 },
+      { id: 'demo_item_4', produto_nome: 'Prego com Cabeça 18x27 (kg)', setor: 'Ferragens', quantidade_atual: 2, quantidade_ideal: 15 },
+      { id: 'demo_item_5', produto_nome: 'Verniz Marítimo 3.6L', setor: 'Tintas', quantidade_atual: 1, quantidade_ideal: 12 }
+    ];
+
+    const targetItems = activeRecords.length > 0 ? activeRecords : fallbackSampleItems;
+    const demoBatchId = `quote_demo_3_${Date.now()}`;
+
+    const quotesToSubmit = suppliersDemo.map((sup, supIdx) => {
+      const quoteItems = targetItems.map((item, itemIdx) => {
+        const qty = item.quantidade_ideal
+          ? Math.max(Number(item.quantidade_ideal || 0) - Number(item.quantidade_atual || 0), 1)
+          : 10;
+        const basePrice = 30 + ((itemIdx * 23 + 11) % 70);
+
+        // Rotate lowest price among the 3 suppliers so each one wins different items
+        let factor = 1.16;
+        if (itemIdx % 3 === supIdx) {
+          factor = 0.84; // winning price
+        } else if ((itemIdx + 1) % 3 === supIdx) {
+          factor = 1.00; // middle price
+        }
+
+        const unitPrice = Math.max(5.00, Math.round((basePrice * factor) * 100) / 100);
+
+        return {
+          id: item.id,
+          produto_nome: item.produto_nome,
+          setor: item.setor || 'Geral',
+          quantidade: qty,
+          price: unitPrice
+        };
+      });
+
+      const totalVal = quoteItems.reduce((acc, it) => acc + (it.price * it.quantidade), 0);
+
+      return {
+        storeName: user?.loja || 'Só Madeiras',
+        quoteLinkId: demoBatchId,
+        supplierName: sup.name,
+        representativeName: sup.representativeName,
+        supplierPhone: sup.phone,
+        deliveryDate: sup.delivery,
+        paymentTerms: sup.paymentTerms,
+        minOrderValue: sup.minOrderValue,
+        items: quoteItems,
+        totalValue: Math.round(totalVal * 100) / 100,
+        timestamp: new Date().toISOString(),
+        status: 'Pendente'
+      };
+    });
+
+    addMultipleSupplierQuotes(quotesToSubmit);
+    setQuoteSuccessMsg('3 cotações de teste adicionadas! Nenhum dado existente foi apagado.');
     setTimeout(() => setQuoteSuccessMsg(''), 4000);
   };
 
@@ -590,10 +661,10 @@ export default function BuyerDashboard() {
                     <th style={{ padding: '1rem 0.5rem', width: '40px', textAlign: 'center' }}>
                       <input 
                         type="checkbox" 
-                        checked={selectedItemIds.length > 0 && selectedItemIds.length === filteredRecords.length}
+                        checked={selectableRecords.length > 0 && selectedItemIds.length >= selectableRecords.length}
                         onChange={toggleSelectAll}
                         style={{ cursor: 'pointer', width: '16px', height: '16px', accentColor: 'var(--accent-blue)' }}
-                        title="Selecionar todos os itens da lista"
+                        title="Selecionar todos os itens pendentes da lista"
                       />
                     </th>
                     <th style={{ padding: '1rem 0.5rem' }}>Produto</th>
@@ -712,6 +783,29 @@ export default function BuyerDashboard() {
               </div>
 
               <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+                <button
+                  onClick={handleGenerate3DemoQuotes}
+                  style={{ background: 'rgba(59,130,246,0.18)', color: 'var(--accent-blue)', border: '1px solid var(--accent-blue)', padding: '0.75rem 1.2rem', borderRadius: 'var(--radius-sm)', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+                  title="Adicionar 3 cotações fictícias sem apagar nenhum dado existente"
+                >
+                  <Sparkles size={16} /> Gerar 3 Cotações Teste
+                </button>
+                <button
+                  onClick={async () => {
+                    if (!refreshSupplierQuotes) return;
+                    setIsRefreshingQuotes(true);
+                    try {
+                      await refreshSupplierQuotes();
+                    } finally {
+                      setIsRefreshingQuotes(false);
+                    }
+                  }}
+                  disabled={isRefreshingQuotes}
+                  style={{ background: 'var(--btn-glass-bg)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', padding: '0.75rem 1.2rem', borderRadius: 'var(--radius-sm)', fontWeight: 'bold', cursor: isRefreshingQuotes ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+                  title="Buscar cotações mais recentes enviadas pelos representantes"
+                >
+                  <RefreshCw size={16} /> {isRefreshingQuotes ? 'Atualizando...' : 'Atualizar Cotações'}
+                </button>
                 {supplierQuotes.length > 0 && (
                   <button
                     onClick={handleOpenApprovalModalForCheapest}
@@ -1027,6 +1121,52 @@ export default function BuyerDashboard() {
                     </tbody>
                   </table>
                 </div>
+
+                {/* Interactive Quantity Simulation & Printable Savings Report */}
+                {(() => {
+                  const simItemsMap = new Map();
+                  activeRecords.forEach(r => {
+                    simItemsMap.set(r.produto_nome, {
+                      id: r.id,
+                      produto_nome: r.produto_nome,
+                      defaultQty: r.quantidade_ideal ? Math.max(Number(r.quantidade_ideal || 0) - Number(r.quantidade_atual || 0), 1) : 10
+                    });
+                  });
+                  supplierQuotes.forEach(q => {
+                    (q.items || []).forEach(it => {
+                      if (it && it.produto_nome && !simItemsMap.has(it.produto_nome)) {
+                        simItemsMap.set(it.produto_nome, {
+                          id: it.id || `quote_item_${it.produto_nome}`,
+                          produto_nome: it.produto_nome,
+                          defaultQty: Number(it.quantidade) || 10
+                        });
+                      }
+                    });
+                  });
+                  return (
+                    <QuoteSimulationPanel
+                      items={Array.from(simItemsMap.values())}
+                      supplierQuotes={supplierQuotes}
+                      supplierOverrides={supplierOverrides}
+                      storeName={user?.loja || 'Só Madeiras'}
+                      onConfirmSupplierOrder={(supplierName, orderItems, quoteObj) => {
+                        setApprovalModalData({
+                          supplierName,
+                          supplierPhone: quoteObj?.supplierPhone || '',
+                          deliveryDate: quoteObj?.deliveryDate || '',
+                          items: orderItems.map(it => ({
+                            id: it.id,
+                            produto_nome: it.produto_nome,
+                            fornecedor: supplierName,
+                            supplierPhone: quoteObj?.supplierPhone || '',
+                            price: Number(it.unitPrice ?? it.price ?? 0),
+                            quantity: Number(it.qty ?? it.quantity ?? 1)
+                          }))
+                        });
+                      }}
+                    />
+                  );
+                })()}
 
               </div>
             )}

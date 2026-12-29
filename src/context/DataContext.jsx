@@ -12,7 +12,10 @@ const normalizeQuote = (q) => ({
   storeName: q.storeName || q.store_id || 'Só Madeiras',
   quoteLinkId: q.quoteLinkId || q.quote_link_id || 'default',
   supplierName: q.supplierName || q.supplier_name || 'Fornecedor',
+  representativeName: q.representativeName || q.representative_name || '',
   supplierPhone: q.supplierPhone || q.supplier_phone || '',
+  paymentTerms: q.paymentTerms || q.payment_terms || '',
+  minOrderValue: q.minOrderValue ?? q.min_order_value ?? '',
   deliveryDate: q.deliveryDate || q.delivery_date || '',
   items: q.items || [],
   totalValue: Number(q.totalValue ?? q.total_value ?? 0),
@@ -120,6 +123,35 @@ export const DataProvider = ({ children }) => {
   });
   const [supplierQuotes, setSupplierQuotes] = useState([]);
   const [economyHistory, setEconomyHistory] = useState([]);
+  const [appSettings, setAppSettings] = useState(() => {
+    const saved = localStorage.getItem('@MercadoriaData:settings');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') {
+          return { removeFromShortageWhen: 'chegou', ...parsed };
+        }
+      } catch (e) {}
+    }
+    return { removeFromShortageWhen: 'chegou' };
+  });
+
+  const updateAppSettings = (patch) => {
+    setAppSettings(prev => {
+      const next = { ...prev, ...patch };
+      safeLocalStorageSet('@MercadoriaData:settings', next);
+      return next;
+    });
+  };
+
+  const isItemRemovedFromShortage = (record) => {
+    if (!record) return false;
+    if (appSettings.removeFromShortageWhen === 'comprou') {
+      return Boolean(record.chegou) || record.status_compra === 'Comprou' || record.status_compra === 'Comprado';
+    }
+    return Boolean(record.chegou);
+  };
+
   const [readNotificationIds, setReadNotificationIds] = useState(() => {
     const saved = localStorage.getItem('@MercadoriaData:read_notifications');
     if (saved) {
@@ -137,7 +169,14 @@ export const DataProvider = ({ children }) => {
     }
 
     const storedPurchases = localStorage.getItem('@MercadoriaData:purchases');
-    if (storedPurchases) setPurchases(JSON.parse(storedPurchases));
+    if (storedPurchases) {
+      try {
+        const parsed = JSON.parse(storedPurchases);
+        if (Array.isArray(parsed)) setPurchases(parsed);
+      } catch (e) {
+        console.warn('Corrupt purchases JSON in localStorage:', e);
+      }
+    }
 
     const storedQuotes = localStorage.getItem('@MercadoriaData:supplier_quotes');
     if (storedQuotes) {
@@ -148,16 +187,32 @@ export const DataProvider = ({ children }) => {
     }
 
     const storedEconomy = localStorage.getItem('@MercadoriaData:economy_history');
-    if (storedEconomy) setEconomyHistory(JSON.parse(storedEconomy));
+    if (storedEconomy) {
+      try {
+        const parsed = JSON.parse(storedEconomy);
+        if (Array.isArray(parsed)) setEconomyHistory(parsed);
+      } catch (e) {
+        console.warn('Corrupt economy_history JSON in localStorage:', e);
+      }
+    }
 
     const fetchData = async () => {
       try {
-        const [{ data: localRecords }, { data: localProducts }, { data: localSuppliers }, { data: localQuotes }] = await Promise.all([
+        const [
+          { data: localRecords, error: recErr },
+          { data: localProducts, error: prodErr },
+          { data: localSuppliers, error: supErr },
+          { data: localQuotes, error: quoteErr }
+        ] = await Promise.all([
           supabase.from('records').select('*').order('data_criacao', { ascending: false }),
           supabase.from('products').select('*').order('created_at', { ascending: false }),
           supabase.from('suppliers').select('*').order('nome', { ascending: true }),
           supabase.from('supplier_quotes').select('*').order('created_at', { ascending: false })
         ]);
+        if (recErr) console.warn('Supabase records fetch warning:', recErr);
+        if (prodErr) console.warn('Supabase products fetch warning:', prodErr);
+        if (supErr) console.warn('Supabase suppliers fetch warning:', supErr);
+        if (quoteErr) console.warn('Supabase supplier_quotes fetch warning:', quoteErr);
         if (localRecords) {
           setRecords(prev => {
             const enrichedDbRecords = localRecords.map(dbItem => {
@@ -203,7 +258,7 @@ export const DataProvider = ({ children }) => {
             const normDb = localQuotes.map(normalizeQuote);
             const combined = [...prev];
             normDb.forEach(dbQ => {
-              if (!combined.find(c => c.id === dbQ.id || (c.supplierName === dbQ.supplierName && c.totalValue === dbQ.totalValue))) {
+              if (!combined.find(c => String(c.id) === String(dbQ.id))) {
                 combined.push(dbQ);
               }
             });
@@ -253,6 +308,20 @@ export const DataProvider = ({ children }) => {
           });
         }
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'supplier_quotes' }, (payload) => {
+        if (payload.eventType === 'INSERT') {
+          const incoming = normalizeQuote(payload.new);
+          saveSupplierQuotes(prev => {
+            if (prev.find(q => String(q.id) === String(incoming.id))) return prev;
+            return [incoming, ...prev];
+          });
+        } else if (payload.eventType === 'UPDATE') {
+          const updated = normalizeQuote(payload.new);
+          saveSupplierQuotes(prev => prev.map(q => String(q.id) === String(updated.id) ? updated : q));
+        } else if (payload.eventType === 'DELETE') {
+          saveSupplierQuotes(prev => prev.filter(q => String(q.id) !== String(payload.old.id)));
+        }
+      })
       .subscribe();
 
     return () => {
@@ -268,9 +337,12 @@ export const DataProvider = ({ children }) => {
     });
   };
 
-  const savePurchases = (newPurchases) => {
-    setPurchases(newPurchases);
-    safeLocalStorageSet('@MercadoriaData:purchases', newPurchases);
+  const savePurchases = (updateFn) => {
+    setPurchases(prev => {
+      const next = typeof updateFn === 'function' ? updateFn(prev) : updateFn;
+      safeLocalStorageSet('@MercadoriaData:purchases', next);
+      return next;
+    });
   };
 
   const saveSupplierQuotes = (updateFn) => {
@@ -501,19 +573,29 @@ export const DataProvider = ({ children }) => {
 
   const updateRecordStatus = async (id, newStatus) => {
     if (!id) return;
-    const isArrived = newStatus === 'Chegou' || newStatus === 'Comprou';
+    const shouldMarkArrived =
+      newStatus === 'Chegou' ||
+      (newStatus === 'Comprou' && appSettings.removeFromShortageWhen === 'comprou');
+
     saveRecords(prev => prev.map(r => (r.id === id || String(r.id) === String(id)) ? {
       ...r,
       status_compra: newStatus,
-      chegou: isArrived ? true : r.chegou,
+      chegou: shouldMarkArrived ? true : r.chegou,
       data_atualizacao: new Date().toISOString()
     } : r));
     try {
+      const numId = Number(id);
+      const targetId = !isNaN(numId) && String(numId) === String(id).trim() ? numId : id;
       const updateData = { status_compra: newStatus, data_atualizacao: new Date().toISOString() };
-      if (isArrived) updateData.chegou = true;
-      const { error } = await supabase.from('records').update(updateData).eq('id', id);
-      if (error) console.warn('Supabase update status warning:', error);
-    } catch (e) {}
+      if (shouldMarkArrived) updateData.chegou = true;
+      const { error } = await supabase.from('records').update(updateData).eq('id', targetId);
+      if (error) {
+        console.warn('Supabase update status warning:', error);
+        await supabase.from('records').update(updateData).eq('id', String(id));
+      }
+    } catch (e) {
+      console.warn('Supabase update status exception:', e);
+    }
   };
 
   const markAsArrived = async (id) => {
@@ -566,9 +648,13 @@ export const DataProvider = ({ children }) => {
       data_compra: new Date().toISOString()
     };
 
-    savePurchases([newPurchase, ...purchases]);
+    savePurchases(prev => [newPurchase, ...prev]);
     if (recordId) {
-      markAsArrived(recordId);
+      if (appSettings.removeFromShortageWhen === 'comprou') {
+        markAsArrived(recordId);
+      } else {
+        updateRecordStatus(recordId, 'Comprou');
+      }
     }
     // Auto-save supplier
     addSupplier(fornecedor);
@@ -576,7 +662,7 @@ export const DataProvider = ({ children }) => {
   };
 
   const revertPurchaseToRecord = (recordId, currentUser) => {
-    const record = records.find(r => r.id === recordId);
+    const record = records.find(r => String(r.id) === String(recordId));
     if (!record) return { success: false, message: 'Registro não encontrado.' };
 
     const norm = (s) => (s || '').toLowerCase().trim();
@@ -593,54 +679,112 @@ export const DataProvider = ({ children }) => {
       };
     }
 
-    saveRecords(prev => prev.map(r => r.id === recordId ? {
+    saveRecords(prev => prev.map(r => String(r.id) === String(recordId) ? {
       ...r,
       chegou: false,
       status_compra: 'Pendente',
       data_atualizacao: new Date().toISOString()
     } : r));
 
-    savePurchases(purchases.filter(p => p.record_id !== recordId));
+    savePurchases(prev => prev.filter(p => String(p.record_id) !== String(recordId)));
 
     try {
+      const numId = Number(recordId);
+      const targetId = !isNaN(numId) && String(numId) === String(recordId).trim() ? numId : recordId;
       supabase.from('records').update({
         chegou: false,
         status_compra: 'Pendente',
         data_atualizacao: new Date().toISOString()
-      }).eq('id', recordId).then();
+      }).eq('id', targetId).then(({ error }) => {
+        if (error) {
+          supabase.from('records').update({
+            chegou: false,
+            status_compra: 'Pendente',
+            data_atualizacao: new Date().toISOString()
+          }).eq('id', String(recordId)).then();
+        }
+      });
     } catch (e) {}
 
     return { success: true, message: `Mercadoria "${record.produto_nome}" devolvida para a lista de faltas com sucesso!` };
   };
 
-  const submitSupplierQuote = (quoteData) => {
-    const newQuote = {
-      id: uuidv4(),
-      ...quoteData,
-      created_at: new Date().toISOString()
-    };
-    saveSupplierQuotes(prev => [newQuote, ...prev]);
-
-    // Auto-register representative contact into contact agenda!
-    addOrUpdateSupplierContact({
-      nome: quoteData.supplierName,
-      representante: quoteData.representativeName || '',
-      telefone: quoteData.supplierPhone || ''
-    });
-    
+  const refreshSupplierQuotes = async () => {
     try {
-      supabase.from('supplier_quotes').insert([{
-        store_id: quoteData.storeName || 'Só Madeiras',
-        quote_link_id: quoteData.quoteLinkId || 'default',
-        supplier_name: quoteData.supplierName,
-        supplier_phone: quoteData.supplierPhone || '',
-        items: quoteData.items,
-        total_value: quoteData.totalValue || 0,
-        delivery_date: quoteData.deliveryDate || ''
-      }]).then();
-    } catch (e) {}
-    
-    return newQuote;
+      const { data, error } = await supabase
+        .from('supplier_quotes')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        console.warn('Supabase refreshSupplierQuotes warning:', error);
+        return { data: null, error };
+      }
+
+      if (Array.isArray(data)) {
+        const normDb = data.map(normalizeQuote);
+        saveSupplierQuotes(prev => {
+          const merged = [...normDb];
+          prev.forEach(localQ => {
+            if (!merged.some(dbQ => String(dbQ.id) === String(localQ.id))) {
+              merged.push(localQ);
+            }
+          });
+          return merged;
+        });
+      }
+
+      return { data, error: null };
+    } catch (err) {
+      console.warn('Supabase refreshSupplierQuotes exception:', err);
+      return { data: null, error: err };
+    }
+  };
+
+  const submitSupplierQuote = async (quoteData) => {
+    const dbPayload = {
+      store_id: quoteData.storeName || 'Só Madeiras',
+      quote_link_id: quoteData.quoteLinkId || 'default',
+      supplier_name: quoteData.supplierName,
+      supplier_phone: quoteData.supplierPhone || '',
+      items: quoteData.items,
+      total_value: quoteData.totalValue || 0,
+      delivery_date: quoteData.deliveryDate || null
+    };
+
+    try {
+      const { data, error } = await supabase
+        .from('supplier_quotes')
+        .insert([dbPayload])
+        .select();
+
+      if (error) {
+        console.warn('Supabase submitSupplierQuote error:', error);
+        return { ok: false, data: null, error };
+      }
+
+      const savedRow = data && data.length > 0 ? data[0] : null;
+      const normalizedQuote = savedRow
+        ? normalizeQuote({ ...quoteData, ...savedRow })
+        : normalizeQuote({ ...quoteData, id: uuidv4(), created_at: new Date().toISOString() });
+
+      saveSupplierQuotes(prev => [
+        normalizedQuote,
+        ...prev.filter(q => String(q.id) !== String(normalizedQuote.id))
+      ]);
+
+      // Auto-register representative contact into contact agenda!
+      addOrUpdateSupplierContact({
+        nome: quoteData.supplierName,
+        representante: quoteData.representativeName || '',
+        telefone: quoteData.supplierPhone || ''
+      });
+
+      return { ok: true, data: savedRow || normalizedQuote, error: null };
+    } catch (err) {
+      console.warn('Supabase submitSupplierQuote exception:', err);
+      return { ok: false, data: null, error: err };
+    }
   };
 
   const addMultipleSupplierQuotes = (quotesArray) => {
@@ -842,7 +986,11 @@ export const DataProvider = ({ children }) => {
       readNotificationIds,
       markNotificationAsRead,
       markAllNotificationsAsRead,
-      toggleNotificationRead
+      toggleNotificationRead,
+      appSettings,
+      updateAppSettings,
+      isItemRemovedFromShortage,
+      refreshSupplierQuotes
     }}>
       {children}
     </DataContext.Provider>

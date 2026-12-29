@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { LogOut, LayoutDashboard, History, PackagePlus, Lock, X, List, ArrowUp, Sun, Moon, Users, TrendingDown, Bell, Menu, ChevronRight, Building2 } from 'lucide-react';
+import { LogOut, LayoutDashboard, History, PackagePlus, Lock, X, List, ArrowUp, Sun, Moon, Users, TrendingDown, Bell, Menu, ChevronRight, Building2, Settings } from 'lucide-react';
 import { NavLink, useLocation } from 'react-router-dom';
 
 export default function Layout({ children }) {
@@ -9,7 +9,8 @@ export default function Layout({ children }) {
   const { records, readNotificationIds } = useData();
   const location = useLocation();
 
-  const isVendedor = user?.role === 'vendedor';
+  const effectiveRole = user?.role === 'admin_filial' ? 'comprador' : user?.role;
+  const isVendedor = effectiveRole === 'vendedor';
 
   const arrivedRecords = (records || []).filter(r => r.chegou);
 
@@ -187,7 +188,7 @@ export default function Layout({ children }) {
             <ChevronRight size={16} />
           </NavLink>
 
-          {(user?.role === 'comprador' || user?.role === 'cotador') && (
+          {(effectiveRole === 'comprador' || effectiveRole === 'cotador') && (
             <NavLink 
               to="/equipe" 
               onClick={() => setMobileMenuOpen(false)}
@@ -205,7 +206,7 @@ export default function Layout({ children }) {
             </NavLink>
           )}
 
-          {user?.role === 'comprador' && (
+          {effectiveRole === 'comprador' && (
             <NavLink 
               to="/economia" 
               onClick={() => setMobileMenuOpen(false)}
@@ -276,6 +277,24 @@ export default function Layout({ children }) {
             </span>
             <ChevronRight size={16} />
           </NavLink>
+
+          {(effectiveRole === 'comprador' || effectiveRole === 'cotador') && (
+            <NavLink 
+              to="/configuracoes" 
+              onClick={() => setMobileMenuOpen(false)}
+              style={({ isActive }) => ({
+                padding: '0.85rem 1rem', color: isActive ? '#fff' : 'var(--text-secondary)', textDecoration: 'none',
+                background: isActive ? 'var(--accent-blue)' : 'transparent',
+                borderRadius: 'var(--radius-sm)', fontWeight: isActive ? '800' : '600',
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.9rem'
+              })}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                <Settings size={18} /> Configurações
+              </span>
+              <ChevronRight size={16} />
+            </NavLink>
+          )}
         </div>
 
         {/* Drawer Footer Actions */}
@@ -312,7 +331,7 @@ export default function Layout({ children }) {
             Painel Principal
           </NavLink>
 
-          {(user?.role === 'comprador' || user?.role === 'cotador') && (
+          {(effectiveRole === 'comprador' || effectiveRole === 'cotador') && (
             <NavLink 
               to="/equipe" 
               style={({ isActive }) => ({
@@ -325,7 +344,7 @@ export default function Layout({ children }) {
             </NavLink>
           )}
 
-          {user?.role === 'comprador' && (
+          {effectiveRole === 'comprador' && (
             <NavLink 
               to="/economia" 
               style={({ isActive }) => ({
@@ -376,6 +395,18 @@ export default function Layout({ children }) {
           >
             <History size={18} /> Histórico
           </NavLink>
+          {(effectiveRole === 'comprador' || effectiveRole === 'cotador') && (
+            <NavLink 
+              to="/configuracoes" 
+              style={({ isActive }) => ({
+                padding: '1rem 0', color: isActive ? 'white' : 'var(--text-secondary)', textDecoration: 'none',
+                borderBottom: isActive ? '2px solid var(--accent-blue)' : '2px solid transparent',
+                fontWeight: isActive ? '600' : 'normal', display: 'flex', alignItems: 'center', gap: '0.5rem', whiteSpace: 'nowrap'
+              })}
+            >
+              <Settings size={18} /> Configurações
+            </NavLink>
+          )}
         </div>
 
         {/* Main Content */}

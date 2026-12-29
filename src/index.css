@@ -262,3 +262,235 @@ input::placeholder,
 textarea::placeholder {
   text-transform: uppercase !important;
 }
+
+
+/* =========================================
+   Quote Simulation Panel — Print Report
+   ========================================= */
+.simulation-print-report {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  body.printing-simulation {
+    background: #ffffff !important;
+    color: #111827 !important;
+    min-height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.printing-simulation > #root,
+  body.printing-simulation .no-print {
+    display: none !important;
+  }
+
+  body.printing-simulation > .simulation-print-report {
+    display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    font-family: 'Inter', Arial, Helvetica, sans-serif !important;
+    font-size: 11px !important;
+    line-height: 1.4 !important;
+  }
+
+  body.printing-simulation .spr-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    border-bottom: 2px solid #111827;
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+  }
+
+  body.printing-simulation .spr-title {
+    font-size: 18px !important;
+    font-weight: 800 !important;
+    color: #111827 !important;
+    margin: 0 0 3px 0 !important;
+  }
+
+  body.printing-simulation .spr-subtitle {
+    font-size: 11px !important;
+    color: #374151 !important;
+    margin: 0 !important;
+  }
+
+  body.printing-simulation .spr-badge {
+    font-size: 11px;
+    font-weight: 700;
+    color: #111827;
+    background: #f3f4f6;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    padding: 4px 10px;
+    white-space: nowrap;
+  }
+
+  body.printing-simulation .spr-savings-box {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    background: #ecfdf5 !important;
+    border: 2px solid #059669 !important;
+    border-radius: 8px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  body.printing-simulation .spr-savings-label {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    color: #065f46;
+    text-transform: uppercase;
+  }
+
+  body.printing-simulation .spr-savings-value {
+    font-size: 22px;
+    font-weight: 800;
+    color: #047857;
+    margin-top: 2px;
+  }
+
+  body.printing-simulation .spr-savings-pct {
+    font-size: 12px;
+    font-weight: 700;
+    color: #065f46;
+    margin-left: 8px;
+  }
+
+  body.printing-simulation .spr-savings-metrics {
+    display: flex;
+    gap: 20px;
+    text-align: right;
+  }
+
+  body.printing-simulation .spr-metric-label {
+    font-size: 10px;
+    font-weight: 600;
+    color: #4b5563;
+    text-transform: uppercase;
+  }
+
+  body.printing-simulation .spr-metric-value {
+    font-size: 14px;
+    font-weight: 700;
+    color: #111827;
+  }
+
+  body.printing-simulation .spr-optimized {
+    color: #047857;
+  }
+
+  body.printing-simulation .spr-strike {
+    text-decoration: line-through;
+    color: #6b7280;
+  }
+
+  body.printing-simulation .spr-green {
+    color: #047857;
+    font-weight: 700;
+  }
+
+  body.printing-simulation .spr-section {
+    margin-bottom: 16px;
+  }
+
+  body.printing-simulation .spr-section-title {
+    font-size: 13px !important;
+    font-weight: 700 !important;
+    color: #111827 !important;
+    border-bottom: 1px solid #d1d5db;
+    padding-bottom: 4px;
+    margin: 0 0 8px 0 !important;
+  }
+
+  body.printing-simulation .spr-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 10px;
+  }
+
+  body.printing-simulation .spr-table th,
+  body.printing-simulation .spr-table td {
+    border: 1px solid #d1d5db;
+    padding: 5px 7px;
+    color: #111827;
+  }
+
+  body.printing-simulation .spr-table th {
+    background: #f3f4f6 !important;
+    font-weight: 700;
+    text-align: left;
+  }
+
+  body.printing-simulation .spr-center {
+    text-align: center !important;
+  }
+
+  body.printing-simulation .spr-right {
+    text-align: right !important;
+  }
+
+  body.printing-simulation .spr-table-compact th,
+  body.printing-simulation .spr-table-compact td {
+    padding: 4px 6px;
+  }
+
+  body.printing-simulation .spr-supplier-card {
+    border: 1px solid #9ca3af;
+    border-radius: 6px;
+    padding: 9px 11px;
+    margin-bottom: 10px;
+    background: #ffffff !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  body.printing-simulation .spr-supplier-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 7px;
+  }
+
+  body.printing-simulation .spr-supplier-name {
+    font-size: 13px;
+    font-weight: 800;
+    color: #111827;
+  }
+
+  body.printing-simulation .spr-supplier-meta {
+    font-size: 10px;
+    color: #4b5563;
+  }
+
+  body.printing-simulation .spr-supplier-total {
+    text-align: right;
+  }
+
+  body.printing-simulation .spr-supplier-total-val {
+    font-size: 14px;
+    font-weight: 800;
+    color: #047857;
+  }
+
+  body.printing-simulation .spr-empty {
+    color: #6b7280 !important;
+    font-style: italic;
+    margin: 6px 0;
+  }
+}

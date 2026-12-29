@@ -12,6 +12,7 @@ import SupplierQuotePage from './pages/SupplierQuotePage';
 import TeamManagementPage from './pages/TeamManagementPage';
 import EconomyPage from './pages/EconomyPage';
 import NotificationsPage from './pages/NotificationsPage';
+import SettingsPage from './pages/SettingsPage';
 
 function PrivateRoute({ children, allowedRoles, roleRequired }) {
   const { user } = useAuth();
@@ -89,6 +90,12 @@ function App() {
         <Route path="/notificacoes" element={
           <PrivateRoute>
             <NotificationsPage />
+          </PrivateRoute>
+        } />
+
+        <Route path="/configuracoes" element={
+          <PrivateRoute allowedRoles={['comprador', 'cotador']}>
+            <SettingsPage />
           </PrivateRoute>
         } />
 

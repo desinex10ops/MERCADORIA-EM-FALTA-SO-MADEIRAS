@@ -9,7 +9,7 @@ import DanfeModal from '../components/DanfeModal';
 
 export default function SellerPanel() {
   const { user } = useAuth();
-  const { products, records, addRecord, updateRecordStatus, markAsArrived, deleteRecord } = useData();
+  const { products, records, addRecord, updateRecordStatus, markAsArrived, deleteRecord, isItemRemovedFromShortage } = useData();
   
   const [produtoName, setProdutoName] = useState('');
   const [qtdAtual, setQtdAtual] = useState('');
@@ -98,7 +98,7 @@ export default function SellerPanel() {
   };
 
   // Matriz & Filial records
-  const myRecords = records.filter(r => !r.chegou && smartSearch(r.produto_nome, searchTerm));
+  const myRecords = records.filter(r => !isItemRemovedFromShortage(r) && smartSearch(r.produto_nome, searchTerm));
   const comprouCount = myRecords.filter(r => r.status_compra === 'Comprou').length;
 
   const handleClearComprou = () => {
@@ -323,7 +323,9 @@ export default function SellerPanel() {
                     </div>
 
                     <div style={{ padding: '0.5rem 1rem', borderRadius: 'var(--radius-full)', fontSize: '0.85rem', fontWeight: '600', border: '1px solid var(--border-color)', color: getStatusColor(record.status_compra) }}>
-                      {record.status_compra}
+                      {record.status_compra === 'Comprou' && !record.chegou
+                        ? 'Comprado — Aguardando Chegada'
+                        : record.status_compra}
                     </div>
 
                     <button 

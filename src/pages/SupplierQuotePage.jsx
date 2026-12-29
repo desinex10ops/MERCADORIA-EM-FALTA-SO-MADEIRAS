@@ -8,8 +8,13 @@ export default function SupplierQuotePage() {
   const { records, submitSupplierQuote, loading } = useData();
 
   const storeName = searchParams.get('store') || 'Controle de Faltas';
-  const itemIds = searchParams.get('items') ? searchParams.get('items').split(',') : [];
-  const quoteLinkId = searchParams.get('id') || 'quote_' + Date.now();
+  const itemsParam = searchParams.get('items') || '';
+  const itemIds = useMemo(
+    () => (itemsParam ? itemsParam.split(',').map(id => id.trim()).filter(Boolean) : []),
+    [itemsParam]
+  );
+  const idParam = searchParams.get('id');
+  const [quoteLinkId] = useState(() => idParam || 'quote_' + Date.now());
 
   const [supplierName, setSupplierName] = useState('');
   const [representativeName, setRepresentativeName] = useState('');
@@ -24,13 +29,14 @@ export default function SupplierQuotePage() {
   const [unavailable, setUnavailable] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   // Find requested records based on itemIds query param or fallback active missing records
   const requestedItems = useMemo(() => {
     if (itemIds.length > 0) {
-      return records.filter(r => itemIds.includes(r.id));
+      return records.filter(r => itemIds.includes(String(r.id)));
     }
-    return records.filter(r => !r.chegou && r.status_compra !== 'Comprou').slice(0, 10);
+    return records.filter(r => !r.chegou && r.status_compra !== 'Comprou' && r.status_compra !== 'Comprado').slice(0, 10);
   }, [records, itemIds]);
 
   const handlePriceChange = (id, val) => {
@@ -59,67 +65,77 @@ export default function SupplierQuotePage() {
     });
   };
 
-  const handleSubmitQuote = (e) => {
+  const handleSubmitQuote = async (e) => {
     e.preventDefault();
     if (!supplierName.trim()) {
       alert('Por favor, informe o nome da sua empresa/distribuidora.');
       return;
     }
 
+    setSubmitError('');
     setIsSubmitting(true);
 
-    const itemsSummary = requestedItems.map(item => {
-      const suggestedQty = item.quantidade_ideal ? Math.max(item.quantidade_ideal - item.quantidade_atual, 1) : 10;
-      const isItemUnavailable = !!unavailable[item.id];
-      const mode = packModes[item.id] || 'unit';
+    try {
+      const itemsSummary = requestedItems.map(item => {
+        const suggestedQty = item.quantidade_ideal ? Math.max(Number(item.quantidade_ideal || 0) - Number(item.quantidade_atual || 0), 1) : 10;
+        const isItemUnavailable = !!unavailable[item.id];
+        const mode = packModes[item.id] || 'unit';
 
-      let finalUnitPrice = null;
-      let packInfo = null;
+        let finalUnitPrice = null;
+        let packInfo = null;
 
-      if (!isItemUnavailable) {
-        if (mode === 'pack') {
-          const size = Number(packSizes[item.id]) || 1;
-          const pPrice = Number(packPrices[item.id]) || 0;
-          if (size > 0 && pPrice > 0) {
-            finalUnitPrice = pPrice / size;
-            packInfo = `Pacote c/ ${size} un (R$ ${pPrice.toFixed(2)}/pct)`;
+        if (!isItemUnavailable) {
+          if (mode === 'pack') {
+            const size = Number(packSizes[item.id]) || 1;
+            const pPrice = Number(packPrices[item.id]) || 0;
+            if (size > 0 && pPrice > 0) {
+              finalUnitPrice = pPrice / size;
+              packInfo = `Pacote c/ ${size} un (R$ ${pPrice.toFixed(2)}/pct)`;
+            }
+          } else {
+            finalUnitPrice = prices[item.id] ? Number(prices[item.id]) : null;
           }
-        } else {
-          finalUnitPrice = prices[item.id] ? Number(prices[item.id]) : null;
         }
-      }
 
-      return {
-        id: item.id,
-        produto_nome: item.produto_nome,
-        setor: item.setor || 'Geral',
-        quantidade: suggestedQty,
-        price: finalUnitPrice ? Math.round(finalUnitPrice * 100) / 100 : null,
-        packInfo: packInfo,
-        indisponivel: isItemUnavailable
+        return {
+          id: item.id,
+          produto_nome: item.produto_nome,
+          setor: item.setor || 'Geral',
+          quantidade: suggestedQty,
+          price: finalUnitPrice ? Math.round(finalUnitPrice * 100) / 100 : null,
+          packInfo: packInfo,
+          indisponivel: isItemUnavailable
+        };
+      });
+
+      const totalValue = itemsSummary.reduce((acc, curr) => acc + ((curr.price || 0) * curr.quantidade), 0);
+
+      const quoteData = {
+        storeName,
+        quoteLinkId,
+        supplierName: supplierName.trim().toUpperCase(),
+        representativeName: representativeName.trim() || 'Representante de Vendas',
+        supplierPhone: supplierPhone.trim(),
+        deliveryDate: deliveryDate || null,
+        paymentTerms: paymentTerms.trim().toUpperCase() || 'À VISTA',
+        minOrderValue: minOrderValue ? Number(minOrderValue) : 0,
+        items: itemsSummary,
+        totalValue,
+        timestamp: new Date().toISOString(),
+        status: 'Pendente'
       };
-    });
 
-    const totalValue = itemsSummary.reduce((acc, curr) => acc + ((curr.price || 0) * curr.quantidade), 0);
-
-    const quoteData = {
-      storeName,
-      quoteLinkId,
-      supplierName: supplierName.trim().toUpperCase(),
-      representativeName: representativeName.trim() || 'Representante de Vendas',
-      supplierPhone: supplierPhone.trim(),
-      deliveryDate: deliveryDate || null,
-      paymentTerms: paymentTerms.trim().toUpperCase() || 'À VISTA',
-      minOrderValue: minOrderValue ? Number(minOrderValue) : 0,
-      items: itemsSummary,
-      totalValue,
-      timestamp: new Date().toISOString(),
-      status: 'Pendente'
-    };
-
-    submitSupplierQuote(quoteData);
-    setIsSubmitting(false);
-    setIsSubmitted(true);
+      const result = await submitSupplierQuote(quoteData);
+      if ((result && result.ok === false) || result?.error) {
+        setSubmitError('Não foi possível enviar sua cotação para o servidor. Verifique sua conexão e tente novamente.');
+        return;
+      }
+      setIsSubmitted(true);
+    } catch {
+      setSubmitError('Não foi possível enviar sua cotação para o servidor. Verifique sua conexão e tente novamente.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   if (loading) {
@@ -233,7 +249,7 @@ export default function SupplierQuotePage() {
               </div>
             ) : (
               requestedItems.map(item => {
-                const suggestedQty = item.quantidade_ideal ? Math.max(item.quantidade_ideal - item.quantidade_atual, 1) : 10;
+                const suggestedQty = item.quantidade_ideal ? Math.max(Number(item.quantidade_ideal || 0) - Number(item.quantidade_atual || 0), 1) : 10;
                 const isNoStock = !!unavailable[item.id];
                 const mode = packModes[item.id] || 'unit';
                 const pSize = Number(packSizes[item.id]) || '';
@@ -375,12 +391,26 @@ export default function SupplierQuotePage() {
             </div>
           </div>
 
+          {submitError && (
+            <div style={{ marginBottom: '1rem', padding: '0.85rem 1rem', borderRadius: 'var(--radius-sm, 6px)', background: 'rgba(239,68,68,0.12)', border: '1px solid var(--status-red, #ef4444)', color: '#fecaca', fontSize: '0.9rem', fontWeight: 600 }}>
+              {submitError}
+            </div>
+          )}
+
           <button 
             type="submit" 
-            disabled={requestedItems.length === 0}
-            style={{ width: '100%', justifyContent: 'center', padding: '0.85rem', fontSize: '1rem', background: 'var(--accent-blue)', color: '#fff', border: 'none', borderRadius: 'var(--radius-sm, 6px)', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', opacity: requestedItems.length === 0 ? 0.5 : 1 }}
+            disabled={requestedItems.length === 0 || isSubmitting}
+            style={{ width: '100%', justifyContent: 'center', padding: '0.85rem', fontSize: '1rem', background: 'var(--accent-blue)', color: '#fff', border: 'none', borderRadius: 'var(--radius-sm, 6px)', fontWeight: 'bold', cursor: requestedItems.length === 0 || isSubmitting ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', opacity: requestedItems.length === 0 || isSubmitting ? 0.5 : 1 }}
           >
-            <Send size={18} /> Enviar Minha Proposta de Preços
+            {isSubmitting ? (
+              <>
+                <Loader2 size={18} className="spinner" /> Enviando...
+              </>
+            ) : (
+              <>
+                <Send size={18} /> Enviar Minha Proposta de Preços
+              </>
+            )}
           </button>
         </form>
 

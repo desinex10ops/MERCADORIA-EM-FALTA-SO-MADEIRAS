@@ -7,7 +7,7 @@ import { format, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
 export default function History() {
-  const { records, purchases, revertPurchaseToRecord } = useData();
+  const { records, purchases, revertPurchaseToRecord, isItemRemovedFromShortage } = useData();
   const { user } = useAuth();
   
   const [searchTerm, setSearchTerm] = useState('');
@@ -29,7 +29,7 @@ export default function History() {
   };
 
   const historyRecords = records.filter(r => {
-    if (!r.chegou) return false;
+    if (!isItemRemovedFromShortage(r)) return false;
     return smartSearch(r.produto_nome, searchTerm);
   }).sort((a, b) => new Date(b.data_atualizacao) - new Date(a.data_atualizacao));
 
@@ -105,7 +105,7 @@ export default function History() {
                   </div>
 
                   {user?.role === 'comprador' && (() => {
-                    const purchase = purchases.find(p => p.record_id === record.id);
+                    const purchase = purchases.find(p => String(p.record_id) === String(record.id));
                     if (purchase) {
                       return (
                         <div style={{ flex: '1 1 200px', background: 'rgba(0,0,0,0.2)', padding: '0.75rem', borderRadius: 'var(--radius-sm)' }}>
@@ -125,9 +125,15 @@ export default function History() {
                   })()}
 
                   <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <div style={{ color: 'var(--status-green)', display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 'bold' }}>
-                      <CheckCircle size={20} /> Reposto
-                    </div>
+                    {record.chegou ? (
+                      <div style={{ color: 'var(--status-green)', display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 'bold' }}>
+                        <CheckCircle size={20} /> Reposto
+                      </div>
+                    ) : (
+                      <div style={{ color: 'var(--accent-blue)', display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 'bold' }}>
+                        <CheckCircle size={20} /> Comprado
+                      </div>
+                    )}
 
                     <button
                       onClick={() => handleRevertItem(record)}
