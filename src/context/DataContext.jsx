@@ -247,11 +247,40 @@ export const DataProvider = ({ children }) => {
           });
         }
         if (localSuppliers) {
-          const delSaved = localStorage.getItem('@MercadoriaData:deleted_supplier_ids');
-          const delList = delSaved ? (JSON.parse(delSaved) || []) : [];
-          const filteredSuppliers = localSuppliers.filter(s => !delList.includes(s.id) && !delList.includes((s.nome || '').toLowerCase().trim()));
-          setSuppliers(filteredSuppliers);
-          safeLocalStorageSet('@MercadoriaData:suppliers', filteredSuppliers);
+          let delList = [];
+          try {
+            const delSaved = localStorage.getItem('@MercadoriaData:deleted_supplier_ids');
+            delList = delSaved ? (JSON.parse(delSaved) || []) : [];
+          } catch (e) {
+            delList = [];
+          }
+          const isDeleted = (s) => delList.includes(s.id) || delList.includes((s.nome || '').toLowerCase().trim());
+
+          setSuppliers(prev => {
+            const norm = (str) => (str || '').toLowerCase().trim();
+            const merged = localSuppliers.filter(s => !isDeleted(s)).map(dbSup => {
+              const localMatch = prev.find(p => String(p.id) === String(dbSup.id) || norm(p.nome) === norm(dbSup.nome));
+              return localMatch ? {
+                ...localMatch,
+                ...dbSup,
+                email: dbSup.email || localMatch.email || '',
+                observacao: dbSup.observacao || localMatch.observacao || '',
+                ultimaCotacao: dbSup.ultimaCotacao || localMatch.ultimaCotacao || '',
+                totalCotacoes: localMatch.totalCotacoes || dbSup.totalCotacoes || 1
+              } : dbSup;
+            });
+
+            prev.forEach(localSup => {
+              if (isDeleted(localSup)) return;
+              const exists = merged.some(m => String(m.id) === String(localSup.id) || norm(m.nome) === norm(localSup.nome));
+              if (!exists) {
+                merged.push(localSup);
+              }
+            });
+
+            safeLocalStorageSet('@MercadoriaData:suppliers', merged);
+            return merged;
+          });
         }
         if (localQuotes && localQuotes.length > 0) {
           setSupplierQuotes(prev => {
@@ -402,55 +431,101 @@ export const DataProvider = ({ children }) => {
     addOrUpdateSupplierContact({ nome, representante, telefone, email, observacao });
   };
 
-  const addOrUpdateSupplierContact = (data) => {
-    if (!data || !data.nome) return;
+  const addOrUpdateSupplierContact = async (data) => {
+    if (!data || !data.nome || !data.nome.trim()) {
+      return { ok: false, error: 'Nome da empresa/fornecedor é obrigatório.', savedLocally: false };
+    }
     const norm = (s) => (s || '').toLowerCase().trim();
     const searchName = norm(data.nome);
+    const trimmedName = data.nome.trim();
+    const trimmedRep = data.representante ? data.representante.trim() : 'Representante de Vendas';
+    const trimmedPhone = data.telefone ? data.telefone.trim() : '';
+    const trimmedEmail = data.email ? data.email.trim() : '';
+    const trimmedObs = data.observacao ? data.observacao.trim() : '';
+    const tempId = uuidv4();
 
+    let savedLocalItem = null;
     setSuppliers(prev => {
-      const existingIdx = prev.findIndex(s => norm(s.nome) === searchName || (data.telefone && norm(s.telefone) === norm(data.telefone)));
+      const existingIdx = prev.findIndex(s => norm(s.nome) === searchName || (trimmedPhone && norm(s.telefone) === norm(trimmedPhone)));
 
       let updatedList = [];
       if (existingIdx >= 0) {
         const existing = prev[existingIdx];
         const updatedItem = {
           ...existing,
-          nome: data.nome.trim(),
-          representante: data.representante ? data.representante.trim() : (existing.representante || 'Representante'),
-          telefone: data.telefone ? data.telefone.trim() : (existing.telefone || ''),
-          email: data.email ? data.email.trim() : (existing.email || ''),
-          observacao: data.observacao ? data.observacao.trim() : (existing.observacao || ''),
+          nome: trimmedName,
+          representante: trimmedRep || (existing.representante || 'Representante'),
+          telefone: trimmedPhone || (existing.telefone || ''),
+          email: trimmedEmail || (existing.email || ''),
+          observacao: trimmedObs || (existing.observacao || ''),
           ultimaCotacao: new Date().toISOString(),
           totalCotacoes: (existing.totalCotacoes || 1) + 1
         };
+        savedLocalItem = updatedItem;
         updatedList = [...prev];
         updatedList[existingIdx] = updatedItem;
       } else {
         const newItem = {
-          id: uuidv4(),
-          nome: data.nome.trim(),
-          representante: data.representante ? data.representante.trim() : 'Representante de Vendas',
-          telefone: data.telefone ? data.telefone.trim() : '',
-          email: data.email ? data.email.trim() : '',
-          observacao: data.observacao ? data.observacao.trim() : '',
+          id: tempId,
+          nome: trimmedName,
+          representante: trimmedRep,
+          telefone: trimmedPhone,
+          email: trimmedEmail,
+          observacao: trimmedObs,
           dataCadastro: new Date().toISOString(),
           ultimaCotacao: new Date().toISOString(),
           totalCotacoes: 1
         };
+        savedLocalItem = newItem;
         updatedList = [newItem, ...prev];
       }
 
-      localStorage.setItem('@MercadoriaData:suppliers', JSON.stringify(updatedList));
+      safeLocalStorageSet('@MercadoriaData:suppliers', updatedList);
       return updatedList;
     });
 
+    // Ensure the supplier is removed from deleted_supplier_ids if re-added
+    setDeletedSupplierIds(prev => {
+      if (!prev.includes(searchName)) return prev;
+      const next = prev.filter(id => id !== searchName);
+      safeLocalStorageSet('@MercadoriaData:deleted_supplier_ids', next);
+      return next;
+    });
+
     try {
-      supabase.from('suppliers').insert([{
-        nome: data.nome.trim(),
-        representante: data.representante || '',
-        telefone: data.telefone || ''
-      }]).then();
-    } catch (e) {}
+      const { data: insertedRows, error } = await supabase
+        .from('suppliers')
+        .insert([{
+          nome: trimmedName,
+          representante: trimmedRep,
+          telefone: trimmedPhone
+        }])
+        .select();
+
+      if (error) {
+        console.warn('Supabase suppliers insert warning (saved locally):', error);
+        return { ok: true, savedLocally: true, synced: false, error, data: savedLocalItem };
+      }
+
+      if (insertedRows && insertedRows.length > 0) {
+        const dbRow = insertedRows[0];
+        setSuppliers(prev => {
+          const next = prev.map(s =>
+            (s.id === tempId || norm(s.nome) === searchName)
+              ? { ...s, ...dbRow, email: s.email || trimmedEmail, observacao: s.observacao || trimmedObs }
+              : s
+          );
+          safeLocalStorageSet('@MercadoriaData:suppliers', next);
+          return next;
+        });
+        return { ok: true, savedLocally: true, synced: true, error: null, data: dbRow };
+      }
+
+      return { ok: true, savedLocally: true, synced: true, error: null, data: savedLocalItem };
+    } catch (e) {
+      console.warn('Supabase suppliers insert exception (saved locally):', e);
+      return { ok: true, savedLocally: true, synced: false, error: e, data: savedLocalItem };
+    }
   };
 
   const deleteSupplierContact = (id) => {

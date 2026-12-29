@@ -67,7 +67,7 @@ export default function TeamManagementPage() {
   };
 
   // Handle Representative Contact Submission
-  const handleAddSupplierContact = (e) => {
+  const handleAddSupplierContact = async (e) => {
     e.preventDefault();
     setErrorMsg('');
     setSuccessMsg('');
@@ -80,7 +80,7 @@ export default function TeamManagementPage() {
     const formattedEmpresa = correctSpellingAndUppercase(empresaNome);
     const formattedRep = correctSpellingAndUppercase(repNome || 'REPRESENTANTE DE VENDAS');
 
-    addOrUpdateSupplierContact({
+    const res = await addOrUpdateSupplierContact({
       nome: formattedEmpresa,
       representante: formattedRep,
       telefone: repTelefone.trim(),
@@ -88,13 +88,22 @@ export default function TeamManagementPage() {
       observacao: correctSpellingAndUppercase(repObs)
     });
 
-    setSuccessMsg(`Representante "${formattedEmpresa}" cadastrado com sucesso na agenda em MAIÚSCULAS!`);
+    if (res && res.ok === false) {
+      setErrorMsg(res.error || 'Não foi possível salvar o contato do representante.');
+      return;
+    }
+
+    if (res && res.synced === false) {
+      setSuccessMsg(`Representante "${formattedEmpresa}" salvo neste dispositivo (sem sincronizar com o servidor agora, mas não será perdido).`);
+    } else {
+      setSuccessMsg(`Representante "${formattedEmpresa}" cadastrado com sucesso na agenda!`);
+    }
     setEmpresaNome('');
     setRepNome('');
     setRepTelefone('');
     setRepEmail('');
     setRepObs('');
-    setTimeout(() => setSuccessMsg(''), 4000);
+    setTimeout(() => setSuccessMsg(''), 5000);
   };
 
   const handleChangeRole = (targetUsername, newRole) => {

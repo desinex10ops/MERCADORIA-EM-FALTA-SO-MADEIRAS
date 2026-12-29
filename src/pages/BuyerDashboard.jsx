@@ -2,16 +2,18 @@ import React, { useState } from 'react';
 import Layout from '../components/Layout';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
-import { AlertTriangle, PackageSearch, Activity, CheckCircle, Truck, Clock, Trophy, X, Users, UserPlus, Trash2, History, Send, Share2, DollarSign, CheckCheck, Sparkles, Building2, Copy, TrendingDown, FileCode, Repeat, RefreshCw } from 'lucide-react';
+import { AlertTriangle, PackageSearch, Activity, CheckCircle, Truck, Clock, Trophy, X, Users, UserPlus, Trash2, History, Send, Share2, DollarSign, CheckCheck, Sparkles, Building2, Copy, TrendingDown, FileCode, Repeat, RefreshCw, FileSpreadsheet } from 'lucide-react';
 import { format, parseISO, differenceInDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import DanfeModal from '../components/DanfeModal';
 import QuoteSimulationPanel from '../components/QuoteSimulationPanel';
+import ManualQuoteModal from '../components/ManualQuoteModal';
 
 export default function BuyerDashboard() {
-  const { records, purchases, suppliers, supplierQuotes, approveCheapestQuotes, economyHistory, updateRecordStatus, markAsArrived, getProductPriceStats, getProductPriceHistory, addPurchase, addRecord, addMultipleSupplierQuotes, clearSupplierQuotes, isItemRemovedFromShortage, refreshSupplierQuotes } = useData();
+  const { records, purchases, suppliers, supplierQuotes, approveCheapestQuotes, economyHistory, updateRecordStatus, markAsArrived, getProductPriceStats, getProductPriceHistory, addPurchase, addRecord, addMultipleSupplierQuotes, clearSupplierQuotes, isItemRemovedFromShortage, refreshSupplierQuotes, submitSupplierQuote, addOrUpdateSupplierContact } = useData();
   const { user, users, registerUser, deleteUser } = useAuth();
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
+  const [showManualQuoteModal, setShowManualQuoteModal] = useState(false);
   
   const [filterStatus, setFilterStatus] = useState('Todos');
   const [filterUrgency, setFilterUrgency] = useState('Todos');
@@ -784,6 +786,13 @@ export default function BuyerDashboard() {
 
               <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
                 <button
+                  onClick={() => setShowManualQuoteModal(true)}
+                  style={{ background: 'rgba(16,185,129,0.18)', color: 'var(--status-green)', border: '1px solid var(--status-green)', padding: '0.75rem 1.2rem', borderRadius: 'var(--radius-sm)', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+                  title="Lançar preços manualmente quando o representante mandar uma folha, foto ou WhatsApp"
+                >
+                  <FileSpreadsheet size={16} /> Lançar Cotação Manual
+                </button>
+                <button
                   onClick={handleGenerate3DemoQuotes}
                   style={{ background: 'rgba(59,130,246,0.18)', color: 'var(--accent-blue)', border: '1px solid var(--accent-blue)', padding: '0.75rem 1.2rem', borderRadius: 'var(--radius-sm)', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
                   title="Adicionar 3 cotações fictícias sem apagar nenhum dado existente"
@@ -1468,6 +1477,17 @@ export default function BuyerDashboard() {
           </div>
         </div>
       )}
+
+      {/* Modal de Cotação Manual (Folha / WhatsApp) */}
+      <ManualQuoteModal
+        isOpen={showManualQuoteModal}
+        onClose={() => setShowManualQuoteModal(false)}
+        activeRecords={activeRecords}
+        suppliers={suppliers}
+        storeName={user?.loja || 'Só Madeiras'}
+        onSaveQuote={submitSupplierQuote}
+        onSaveSupplierContact={addOrUpdateSupplierContact}
+      />
 
       {/* Modal de Foto */}
       {viewingImage && (
