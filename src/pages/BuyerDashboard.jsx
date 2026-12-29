@@ -270,73 +270,6 @@ export default function BuyerDashboard() {
     setTimeout(() => setQuoteSuccessMsg(''), 4000);
   };
 
-  const handleGenerate3DemoQuotes = () => {
-    const suppliersDemo = [
-      { name: 'ATACADÃO MADEIRAS (TESTE)', representativeName: 'João', phone: '(79) 99811-2233', delivery: '2027-01-05', paymentTerms: '30/60 DDL', minOrderValue: 300 },
-      { name: 'DISTRIBUIDORA ESTÂNCIA (TESTE)', representativeName: 'Carlos', phone: '(79) 99122-4455', delivery: '2027-01-06', paymentTerms: '28 DDL', minOrderValue: 250 },
-      { name: 'MEGA FORNECIMENTOS (TESTE)', representativeName: 'Luciana', phone: '(79) 98877-6655', delivery: '2027-01-04', paymentTerms: 'À vista / PIX', minOrderValue: 200 }
-    ];
-
-    const fallbackSampleItems = [
-      { id: 'demo_item_1', produto_nome: 'Viga de Madeira 6x12 - 3m', setor: 'Madeiras', quantidade_atual: 0, quantidade_ideal: 20 },
-      { id: 'demo_item_2', produto_nome: 'Tábua Pinus 30cm x 3m', setor: 'Madeiras', quantidade_atual: 5, quantidade_ideal: 50 },
-      { id: 'demo_item_3', produto_nome: 'Cimento CP-II 50kg', setor: 'Construção', quantidade_atual: 10, quantidade_ideal: 100 },
-      { id: 'demo_item_4', produto_nome: 'Prego com Cabeça 18x27 (kg)', setor: 'Ferragens', quantidade_atual: 2, quantidade_ideal: 15 },
-      { id: 'demo_item_5', produto_nome: 'Verniz Marítimo 3.6L', setor: 'Tintas', quantidade_atual: 1, quantidade_ideal: 12 }
-    ];
-
-    const targetItems = activeRecords.length > 0 ? activeRecords : fallbackSampleItems;
-    const demoBatchId = `quote_demo_3_${Date.now()}`;
-
-    const quotesToSubmit = suppliersDemo.map((sup, supIdx) => {
-      const quoteItems = targetItems.map((item, itemIdx) => {
-        const qty = item.quantidade_ideal
-          ? Math.max(Number(item.quantidade_ideal || 0) - Number(item.quantidade_atual || 0), 1)
-          : 10;
-        const basePrice = 30 + ((itemIdx * 23 + 11) % 70);
-
-        // Rotate lowest price among the 3 suppliers so each one wins different items
-        let factor = 1.16;
-        if (itemIdx % 3 === supIdx) {
-          factor = 0.84; // winning price
-        } else if ((itemIdx + 1) % 3 === supIdx) {
-          factor = 1.00; // middle price
-        }
-
-        const unitPrice = Math.max(5.00, Math.round((basePrice * factor) * 100) / 100);
-
-        return {
-          id: item.id,
-          produto_nome: item.produto_nome,
-          setor: item.setor || 'Geral',
-          quantidade: qty,
-          price: unitPrice
-        };
-      });
-
-      const totalVal = quoteItems.reduce((acc, it) => acc + (it.price * it.quantidade), 0);
-
-      return {
-        storeName: user?.loja || 'Só Madeiras',
-        quoteLinkId: demoBatchId,
-        supplierName: sup.name,
-        representativeName: sup.representativeName,
-        supplierPhone: sup.phone,
-        deliveryDate: sup.delivery,
-        paymentTerms: sup.paymentTerms,
-        minOrderValue: sup.minOrderValue,
-        items: quoteItems,
-        totalValue: Math.round(totalVal * 100) / 100,
-        timestamp: new Date().toISOString(),
-        status: 'Pendente'
-      };
-    });
-
-    addMultipleSupplierQuotes(quotesToSubmit);
-    setQuoteSuccessMsg('3 cotações de teste adicionadas! Nenhum dado existente foi apagado.');
-    setTimeout(() => setQuoteSuccessMsg(''), 4000);
-  };
-
   const [approvalModalData, setApprovalModalData] = useState(null);
   const [supplierOverrides, setSupplierOverrides] = useState({}); // { [produto_nome]: 'NOME FORNECEDOR' }
   const [reassignModalItem, setReassignModalItem] = useState(null); // { id, produto_nome, currentSupplier }
@@ -791,13 +724,6 @@ export default function BuyerDashboard() {
                   title="Lançar preços manualmente quando o representante mandar uma folha, foto ou WhatsApp"
                 >
                   <FileSpreadsheet size={16} /> Lançar Cotação Manual
-                </button>
-                <button
-                  onClick={handleGenerate3DemoQuotes}
-                  style={{ background: 'rgba(59,130,246,0.18)', color: 'var(--accent-blue)', border: '1px solid var(--accent-blue)', padding: '0.75rem 1.2rem', borderRadius: 'var(--radius-sm)', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
-                  title="Adicionar 3 cotações fictícias sem apagar nenhum dado existente"
-                >
-                  <Sparkles size={16} /> Gerar 3 Cotações Teste
                 </button>
                 <button
                   onClick={async () => {

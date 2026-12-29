@@ -182,7 +182,36 @@ export const DataProvider = ({ children }) => {
     if (storedQuotes) {
       try {
         const parsed = JSON.parse(storedQuotes);
-        setSupplierQuotes(parsed.map(normalizeQuote));
+        const isFakeDemoQuote = (q) => {
+          const linkId = String(q?.quoteLinkId || q?.quote_link_id || '');
+          const supName = String(q?.supplierName || q?.supplier_name || '').toUpperCase();
+          return linkId.startsWith('quote_demo_') || supName.endsWith('(TESTE)');
+        };
+        const cleanedQuotes = (Array.isArray(parsed) ? parsed : []).map(normalizeQuote).filter(q => !isFakeDemoQuote(q));
+        if (Array.isArray(parsed) && cleanedQuotes.length !== parsed.length) {
+          safeLocalStorageSet('@MercadoriaData:supplier_quotes', cleanedQuotes);
+        }
+        setSupplierQuotes(cleanedQuotes);
+      } catch {}
+    }
+
+    // Remove only exact temporary test suppliers created by demo quotes
+    const demoSupplierNames = new Set([
+      'atacadão madeiras (teste)',
+      'distribuidora estância (teste)',
+      'mega fornecimentos (teste)'
+    ]);
+    const storedSuppliersForCleanup = localStorage.getItem('@MercadoriaData:suppliers');
+    if (storedSuppliersForCleanup) {
+      try {
+        const parsedSup = JSON.parse(storedSuppliersForCleanup);
+        if (Array.isArray(parsedSup)) {
+          const cleanedSup = parsedSup.filter(s => !demoSupplierNames.has(String(s?.nome || '').toLowerCase().trim()));
+          if (cleanedSup.length !== parsedSup.length) {
+            safeLocalStorageSet('@MercadoriaData:suppliers', cleanedSup);
+            setSuppliers(cleanedSup);
+          }
+        }
       } catch {}
     }
 
