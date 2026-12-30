@@ -128,6 +128,10 @@ export const DataProvider = ({ children }) => {
     const parsed = safeJsonParse(localStorage.getItem('@MercadoriaData:read_notifications'), [], true);
     return parsed.map(id => String(id));
   });
+  const [archivedQuoteIds, setArchivedQuoteIds] = useState(() => {
+    const parsed = safeJsonParse(localStorage.getItem('@MercadoriaData:archived_quote_ids'), [], true);
+    return parsed.map(id => String(id));
+  });
   const [loading, setLoading] = useState(true);
 
   // Load records, quotes and economy from local storage and Supabase
@@ -1073,6 +1077,80 @@ export const DataProvider = ({ children }) => {
     localStorage.removeItem('@MercadoriaData:supplier_quotes');
   };
 
+  const isQuoteArchived = (quoteId) => {
+    if (quoteId === null || quoteId === undefined) return false;
+    return archivedQuoteIds.includes(String(quoteId));
+  };
+
+  const archiveSupplierQuote = (quoteId) => {
+    if (quoteId === null || quoteId === undefined) return;
+    const strId = String(quoteId);
+    setArchivedQuoteIds(prev => {
+      if (prev.includes(strId)) return prev;
+      const next = [...prev, strId];
+      safeLocalStorageSet('@MercadoriaData:archived_quote_ids', next);
+      return next;
+    });
+  };
+
+  const archiveAllSupplierQuotes = (quoteIds = []) => {
+    const idsToArchive = (Array.isArray(quoteIds) && quoteIds.length > 0
+      ? quoteIds
+      : supplierQuotes.map(q => q.id)
+    ).filter(id => id !== null && id !== undefined).map(String);
+    if (idsToArchive.length === 0) return;
+
+    setArchivedQuoteIds(prev => {
+      const next = Array.from(new Set([...prev, ...idsToArchive]));
+      safeLocalStorageSet('@MercadoriaData:archived_quote_ids', next);
+      return next;
+    });
+  };
+
+  const unarchiveSupplierQuote = (quoteId) => {
+    if (quoteId === null || quoteId === undefined) return;
+    const strId = String(quoteId);
+    setArchivedQuoteIds(prev => {
+      const next = prev.filter(id => id !== strId);
+      safeLocalStorageSet('@MercadoriaData:archived_quote_ids', next);
+      return next;
+    });
+  };
+
+  const deleteSupplierQuote = async (quoteId) => {
+    if (quoteId === null || quoteId === undefined) {
+      return { ok: false, error: 'ID da cotação inválido.' };
+    }
+    const strId = String(quoteId);
+
+    // Remove locally first for responsive UI
+    saveSupplierQuotes(prev => prev.filter(q => String(q.id) !== strId));
+    setArchivedQuoteIds(prev => {
+      if (!prev.includes(strId)) return prev;
+      const next = prev.filter(id => id !== strId);
+      safeLocalStorageSet('@MercadoriaData:archived_quote_ids', next);
+      return next;
+    });
+
+    try {
+      const numId = Number(quoteId);
+      const targetId = !isNaN(numId) && String(numId) === strId.trim() ? numId : quoteId;
+      let { error } = await supabase.from('supplier_quotes').delete().eq('id', targetId);
+      if (error && targetId !== strId) {
+        const retry = await supabase.from('supplier_quotes').delete().eq('id', strId);
+        error = retry.error;
+      }
+      if (error) {
+        console.warn('Supabase deleteSupplierQuote warning:', error);
+        return { ok: false, error };
+      }
+      return { ok: true, error: null };
+    } catch (err) {
+      console.warn('Supabase deleteSupplierQuote exception:', err);
+      return { ok: false, error: err };
+    }
+  };
+
   const markNotificationAsRead = (id) => {
     const strId = String(id);
     setReadNotificationIds(prev => {
@@ -1124,6 +1202,12 @@ export const DataProvider = ({ children }) => {
       submitSupplierQuote,
       addMultipleSupplierQuotes,
       clearSupplierQuotes,
+      archivedQuoteIds,
+      isQuoteArchived,
+      archiveSupplierQuote,
+      archiveAllSupplierQuotes,
+      unarchiveSupplierQuote,
+      deleteSupplierQuote,
       approveCheapestQuotes,
       getProductPriceStats,
       getProductPriceHistory,

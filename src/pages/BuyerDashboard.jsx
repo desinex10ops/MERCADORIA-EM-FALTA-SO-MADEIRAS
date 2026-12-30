@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import Layout from '../components/Layout';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
-import { AlertTriangle, PackageSearch, Activity, Truck, Trophy, X, History, Send, Share2, CheckCheck, Sparkles, Building2, Copy, TrendingDown, Repeat, RefreshCw, FileSpreadsheet } from 'lucide-react';
+import { AlertTriangle, PackageSearch, Activity, Truck, Trophy, X, History, Send, Share2, CheckCheck, Sparkles, Building2, Copy, TrendingDown, Repeat, RefreshCw, FileSpreadsheet, Archive, ArchiveRestore, Trash2 } from 'lucide-react';
 import { format, parseISO, differenceInDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import QuoteSimulationPanel from '../components/QuoteSimulationPanel';
@@ -10,11 +10,16 @@ import ManualQuoteModal from '../components/ManualQuoteModal';
 import { buildWhatsAppUrl, normStr, smartSearch, formatBRL } from '../lib/formatters';
 
 export default function BuyerDashboard() {
-  const { records, purchases, suppliers, supplierQuotes, updateRecordStatus, getProductPriceStats, getProductPriceHistory, addPurchase, isItemRemovedFromShortage, refreshSupplierQuotes, submitSupplierQuote, addOrUpdateSupplierContact } = useData();
+  const { records, purchases, suppliers, supplierQuotes, updateRecordStatus, getProductPriceStats, getProductPriceHistory, addPurchase, isItemRemovedFromShortage, refreshSupplierQuotes, submitSupplierQuote, addOrUpdateSupplierContact, isQuoteArchived, archiveSupplierQuote, archiveAllSupplierQuotes, unarchiveSupplierQuote, deleteSupplierQuote } = useData();
   const { user } = useAuth();
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
   const [showManualQuoteModal, setShowManualQuoteModal] = useState(false);
+  const [quoteViewTab, setQuoteViewTab] = useState('active'); // 'active' | 'archived'
   const isCotador = user?.role === 'cotador';
+
+  const activeSupplierQuotes = supplierQuotes.filter(q => !isQuoteArchived(q.id));
+  const archivedSupplierQuotes = supplierQuotes.filter(q => isQuoteArchived(q.id));
+  const displayedSupplierQuotes = quoteViewTab === 'archived' ? archivedSupplierQuotes : activeSupplierQuotes;
   
   const [filterStatus, setFilterStatus] = useState('Todos');
   const [filterUrgency, setFilterUrgency] = useState('Todos');
@@ -197,7 +202,7 @@ export default function BuyerDashboard() {
     const key = normStr(produtoNome);
     const overridden = supplierOverrides[key];
     if (overridden) {
-      const sq = supplierQuotes.find(q => q.supplierName === overridden);
+      const sq = activeSupplierQuotes.find(q => q.supplierName === overridden);
       const match = (sq?.items || []).find(sqIt => normStr(sqIt.produto_nome) === key);
       if (match && match.price && Number(match.price) > 0 && !match.indisponivel) {
         return overridden;
@@ -207,7 +212,7 @@ export default function BuyerDashboard() {
     let lowestPrice = Infinity;
     let winningSupplier = null;
 
-    supplierQuotes.forEach(sq => {
+    activeSupplierQuotes.forEach(sq => {
       const match = (sq.items || []).find(sqIt => normStr(sqIt.produto_nome) === key);
       if (match && match.price && Number(match.price) > 0 && !match.indisponivel) {
         if (Number(match.price) < lowestPrice) {
@@ -260,7 +265,7 @@ export default function BuyerDashboard() {
 
   const handleOpenApprovalModalForCheapest = () => {
     if (guardCotadorApproval()) return;
-    if (supplierQuotes.length === 0) return;
+    if (activeSupplierQuotes.length === 0) return;
 
     const itemsMap = new Map();
     activeRecords.forEach(r => {
@@ -273,7 +278,7 @@ export default function BuyerDashboard() {
       });
     });
 
-    supplierQuotes.forEach(q => {
+    activeSupplierQuotes.forEach(q => {
       (q.items || []).forEach(it => {
         const key = normStr(it?.produto_nome);
         if (key && !itemsMap.has(key)) {
@@ -290,7 +295,7 @@ export default function BuyerDashboard() {
     itemsMap.forEach(item => {
       const assignedSup = getAssignedSupplierForItem(item.produto_nome);
       if (assignedSup) {
-        const sq = supplierQuotes.find(q => q.supplierName === assignedSup);
+        const sq = activeSupplierQuotes.find(q => q.supplierName === assignedSup);
         const match = (sq?.items || []).find(it => normStr(it.produto_nome) === normStr(item.produto_nome));
         if (match && match.price && Number(match.price) > 0 && !match.indisponivel) {
           itemsToBuy.push({
@@ -705,7 +710,21 @@ export default function BuyerDashboard() {
                 >
                   <RefreshCw size={16} /> {isRefreshingQuotes ? 'Atualizando...' : 'Atualizar Cotações'}
                 </button>
-                {supplierQuotes.length > 0 && !isCotador && (
+                {activeSupplierQuotes.length > 0 && (
+                  <button
+                    onClick={() => {
+                      if (!window.confirm(`Arquivar todas as ${activeSupplierQuotes.length} cotações ativas? Elas continuarão salvas na aba "Arquivadas".`)) return;
+                      archiveAllSupplierQuotes(activeSupplierQuotes.map(q => q.id));
+                      setQuoteSuccessMsg('Cotações ativas arquivadas! Você pode restaurá-las a qualquer momento em "Arquivadas".');
+                      setTimeout(() => setQuoteSuccessMsg(''), 4000);
+                    }}
+                    style={{ background: 'rgba(245,158,11,0.15)', color: 'var(--status-yellow)', border: '1px solid var(--status-yellow)', padding: '0.75rem 1.2rem', borderRadius: 'var(--radius-sm)', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+                    title="Mover todas as cotações ativas para o arquivo sem excluir"
+                  >
+                    <Archive size={16} /> Arquivar Todas
+                  </button>
+                )}
+                {activeSupplierQuotes.length > 0 && !isCotador && (
                   <button
                     onClick={handleOpenApprovalModalForCheapest}
                     style={{ background: 'var(--status-green)', color: '#fff', border: 'none', padding: '0.75rem 1.5rem', borderRadius: 'var(--radius-sm)', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
@@ -716,10 +735,52 @@ export default function BuyerDashboard() {
               </div>
             </div>
 
-            {supplierQuotes.length > 0 && (() => {
+            {/* Active / Archived Quotes Filter Pills */}
+            <div style={{ display: 'flex', gap: '0.6rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => setQuoteViewTab('active')}
+                style={{
+                  padding: '0.5rem 1rem',
+                  borderRadius: 'var(--radius-sm)',
+                  border: quoteViewTab === 'active' ? '1px solid var(--accent-blue)' : '1px solid var(--border-color)',
+                  background: quoteViewTab === 'active' ? 'rgba(59,130,246,0.18)' : 'var(--btn-glass-bg)',
+                  color: quoteViewTab === 'active' ? 'var(--accent-blue)' : 'var(--text-secondary)',
+                  fontWeight: 'bold',
+                  fontSize: '0.85rem',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.4rem'
+                }}
+              >
+                <Sparkles size={15} /> Ativas ({activeSupplierQuotes.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setQuoteViewTab('archived')}
+                style={{
+                  padding: '0.5rem 1rem',
+                  borderRadius: 'var(--radius-sm)',
+                  border: quoteViewTab === 'archived' ? '1px solid var(--status-yellow)' : '1px solid var(--border-color)',
+                  background: quoteViewTab === 'archived' ? 'rgba(245,158,11,0.18)' : 'var(--btn-glass-bg)',
+                  color: quoteViewTab === 'archived' ? 'var(--status-yellow)' : 'var(--text-secondary)',
+                  fontWeight: 'bold',
+                  fontSize: '0.85rem',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.4rem'
+                }}
+              >
+                <Archive size={15} /> Arquivadas ({archivedSupplierQuotes.length})
+              </button>
+            </div>
+
+            {quoteViewTab === 'active' && activeSupplierQuotes.length > 0 && (() => {
               // Calculate potential savings for all items in quotes
               const itemsMap = new Map();
-              supplierQuotes.forEach(q => {
+              activeSupplierQuotes.forEach(q => {
                 (q.items || []).forEach(it => {
                   if (it && it.produto_nome && !it.indisponivel && it.price !== null && it.price !== undefined) {
                     const priceNum = Number(it.price);
@@ -803,30 +864,91 @@ export default function BuyerDashboard() {
               </div>
             )}
 
-            {supplierQuotes.length === 0 ? (
+            {displayedSupplierQuotes.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--text-secondary)' }}>
-                Nenhum orçamento de fornecedor recebido ainda. Use o botão "Gerar Cotação" para enviar o link aos representantes!
+                {quoteViewTab === 'archived'
+                  ? 'Nenhuma cotação arquivada ainda.'
+                  : 'Nenhum orçamento de fornecedor ativo recebido ainda. Use o botão "Gerar Cotação" ou "Lançar Cotação Manual"!'}
               </div>
             ) : (
               <div style={{ display: 'grid', gap: '1.5rem' }}>
                 
                 {/* List of Quotes Received in Rich Cards */}
-                <h4 style={{ color: '#fff', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '0.4rem', margin: 0 }}>
-                  <Building2 size={18} color="var(--accent-blue)" /> Cards dos Orçamentos Recebidos ({supplierQuotes.length})
+                <h4 style={{ color: 'var(--text-primary)', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '0.4rem', margin: 0 }}>
+                  {quoteViewTab === 'archived'
+                    ? <><Archive size={18} color="var(--status-yellow)" /> Cotações Arquivadas ({displayedSupplierQuotes.length})</>
+                    : <><Building2 size={18} color="var(--accent-blue)" /> Cards dos Orçamentos Recebidos ({displayedSupplierQuotes.length})</>}
                 </h4>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.25rem' }}>
-                  {supplierQuotes.map((q, idx) => {
+                  {displayedSupplierQuotes.map((q, idx) => {
+                    const archived = isQuoteArchived(q.id);
                     return (
-                      <div key={q.id || idx} className="glass-panel" style={{ padding: '1.25rem', background: 'rgba(0,0,0,0.3)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                      <div key={q.id || idx} className="glass-panel" style={{ padding: '1.25rem', background: 'rgba(0,0,0,0.3)', border: archived ? '1px solid rgba(245,158,11,0.4)' : '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', opacity: archived ? 0.92 : 1 }}>
                         <div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.5rem' }}>
-                            <div style={{ fontWeight: 'bold', fontSize: '1.1rem', color: 'var(--accent-blue)' }}>{q.supplierName}</div>
-                            {q.deliveryDate && (
-                              <span style={{ fontSize: '0.75rem', background: 'rgba(255,255,255,0.08)', color: 'var(--text-secondary)', padding: '0.2rem 0.5rem', borderRadius: '4px' }}>
-                                🚚 {q.deliveryDate}
-                              </span>
-                            )}
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem', marginBottom: '0.5rem' }}>
+                            <div style={{ fontWeight: 'bold', fontSize: '1.1rem', color: archived ? 'var(--status-yellow)' : 'var(--accent-blue)' }}>{q.supplierName}</div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexShrink: 0 }}>
+                              {q.deliveryDate && (
+                                <span style={{ fontSize: '0.75rem', background: 'rgba(255,255,255,0.08)', color: 'var(--text-secondary)', padding: '0.2rem 0.5rem', borderRadius: '4px' }}>
+                                  🚚 {q.deliveryDate}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (archived) {
+                                    unarchiveSupplierQuote(q.id);
+                                    setQuoteSuccessMsg(`Cotação de "${q.supplierName}" restaurada para Ativas.`);
+                                  } else {
+                                    archiveSupplierQuote(q.id);
+                                    setQuoteSuccessMsg(`Cotação de "${q.supplierName}" arquivada!`);
+                                  }
+                                  setTimeout(() => setQuoteSuccessMsg(''), 3500);
+                                }}
+                                title={archived ? 'Restaurar cotação para Ativas' : 'Arquivar esta cotação'}
+                                style={{
+                                  background: archived ? 'rgba(59,130,246,0.16)' : 'rgba(245,158,11,0.16)',
+                                  color: archived ? 'var(--accent-blue)' : 'var(--status-yellow)',
+                                  border: archived ? '1px solid var(--accent-blue)' : '1px solid var(--status-yellow)',
+                                  borderRadius: '6px',
+                                  padding: '0.3rem 0.45rem',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center'
+                                }}
+                              >
+                                {archived ? <ArchiveRestore size={15} /> : <Archive size={15} />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!window.confirm(`Excluir permanentemente o orçamento de "${q.supplierName}"?`)) return;
+                                  const res = await deleteSupplierQuote(q.id);
+                                  if (res && res.ok === false) {
+                                    setQuoteSuccessMsg(`Orçamento de "${q.supplierName}" removido localmente (o servidor não permitiu excluir: verifique permissão DELETE no Supabase).`);
+                                  } else {
+                                    setQuoteSuccessMsg(`Orçamento de "${q.supplierName}" excluído com sucesso!`);
+                                  }
+                                  setTimeout(() => setQuoteSuccessMsg(''), 5000);
+                                }}
+                                title="Excluir este orçamento"
+                                style={{
+                                  background: 'rgba(239,68,68,0.16)',
+                                  color: 'var(--status-red)',
+                                  border: '1px solid var(--status-red)',
+                                  borderRadius: '6px',
+                                  padding: '0.3rem 0.45rem',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center'
+                                }}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </div>
                           </div>
 
                           {q.supplierPhone && (() => {
@@ -939,8 +1061,8 @@ export default function BuyerDashboard() {
                   })}
                 </div>
 
-                {/* Interactive Quantity Simulation & Printable Savings Report */}
-                {(() => {
+                {/* Interactive Quantity Simulation & Printable Savings Report (only for active quotes) */}
+                {quoteViewTab === 'active' && activeSupplierQuotes.length > 0 && (() => {
                   const simItemsMap = new Map();
                   activeRecords.forEach(r => {
                     const key = normStr(r.produto_nome);
@@ -951,7 +1073,7 @@ export default function BuyerDashboard() {
                       defaultQty: r.quantidade_ideal ? Math.max(Number(r.quantidade_ideal || 0) - Number(r.quantidade_atual || 0), 1) : 10
                     });
                   });
-                  supplierQuotes.forEach(q => {
+                  activeSupplierQuotes.forEach(q => {
                     (q.items || []).forEach(it => {
                       const key = normStr(it?.produto_nome);
                       if (key && !simItemsMap.has(key)) {
@@ -966,7 +1088,7 @@ export default function BuyerDashboard() {
                   return (
                     <QuoteSimulationPanel
                       items={Array.from(simItemsMap.values())}
-                      supplierQuotes={supplierQuotes}
+                      supplierQuotes={activeSupplierQuotes}
                       supplierOverrides={supplierOverrides}
                       storeName={user?.loja || 'Só Madeiras'}
                       onConfirmSupplierOrder={(supplierName, orderItems, quoteObj) => {
