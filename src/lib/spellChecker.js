@@ -14,50 +14,17 @@ const dictionaryCorrections = {
   'HIDRAULICO': 'HIDRÁULICO',
   'ELETRICA': 'ELÉTRICA',
   'ELETRICO': 'ELÉTRICO',
-  'MARCENARIA': 'MARCENARIA',
-  'SERRALHERIA': 'SERRALHERIA',
-  'FERRAGENS': 'FERRAGENS',
-  'FERRAGEM': 'FERRAGEM',
-  'ALMOXARIFADO': 'ALMOXARIFADO',
-  'ARGAMASSA': 'ARGAMASSA',
-  'VERNIZ': 'VERNIZ',
-  'BROCA': 'BROCA',
-  'BUCHA': 'BUCHA',
-  'PARAFUSO': 'PARAFUSO',
-  'PARAFUSOS': 'PARAFUSOS',
-  'PORTA': 'PORTA',
-  'PORTAS': 'PORTAS',
-  'COMPENSADO': 'COMPENSADO',
-  'MDF': 'MDF',
-  'CIMENTO': 'CIMENTO',
-  'FECHADURA': 'FECHADURA',
-  'FECHADURAS': 'FECHADURAS',
-  'TORNEIRA': 'TORNEIRA',
-  'TORNEIRAS': 'TORNEIRAS',
   'LAMINA': 'LÂMINA',
-  'LAMINAS': 'LÂMINAS',
-  'MARTELO': 'MARTELO',
-  'SERROTE': 'SERROTE',
-  'TRENA': 'TRENA'
+  'LAMINAS': 'LÂMINAS'
 };
 
 export const correctSpellingAndUppercase = (inputStr) => {
-  if (!inputStr || typeof inputStr !== 'string') return inputStr || '';
+  if (typeof inputStr !== 'string') return '';
 
-  // 1. Convert to Uppercase
-  let upper = inputStr.toUpperCase().trim();
+  const upper = inputStr.toUpperCase().trim();
+  if (!upper) return '';
 
-  // 2. Spell check words in dictionary
-  const words = upper.split(/\s+/);
-  const correctedWords = words.map(w => {
-    const cleanWord = w.replace(/[^A-ZÁÉÍÓÚÂÊÔÃÕÇ]/g, '');
-    if (dictionaryCorrections[cleanWord]) {
-      return w.replace(cleanWord, dictionaryCorrections[cleanWord]);
-    }
-    return w;
-  });
-
-  return correctedWords.join(' ');
+  return upper.replace(/[A-ZÁÉÍÓÚÂÊÔÃÕÇ]+/g, (word) => dictionaryCorrections[word] || word);
 };
 
 export const spellCheckProps = {

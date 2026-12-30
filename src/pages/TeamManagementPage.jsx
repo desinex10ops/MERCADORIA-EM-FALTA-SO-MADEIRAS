@@ -2,10 +2,8 @@ import React, { useState } from 'react';
 import Layout from '../components/Layout';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { Users, UserPlus, ShieldAlert, ShieldCheck, Lock, Trash2, Key, Store, CheckCircle, Shield, Contact, Phone, MessageSquare, Plus, Search, Building2, UserCheck } from 'lucide-react';
-import { format, parseISO } from 'date-fns';
-import { ptBR } from 'date-fns/locale';
-import { correctSpellingAndUppercase } from '../lib/spellChecker';
+import { Users, UserPlus, Lock, Trash2, Contact, Phone, MessageSquare, Plus, Building2, UserCheck } from 'lucide-react';
+import { buildWhatsAppUrl } from '../lib/formatters';
 
 export default function TeamManagementPage() {
   const { user, users, registerUser, updateUserRole, deleteUser } = useAuth();
@@ -13,7 +11,8 @@ export default function TeamManagementPage() {
 
   const [activeTab, setActiveTab] = useState('agenda'); // 'agenda' | 'equipe'
 
-  const isGeneralAdmin = user?.role === 'comprador';
+  const isGeneralAdmin = user?.role === 'comprador' || user?.role === 'admin_filial';
+  const normalizeRole = (r) => (r === 'admin_filial' ? 'comprador' : (r || 'vendedor'));
 
   // Form states for Team Member
   const [username, setUsername] = useState('');
@@ -39,12 +38,17 @@ export default function TeamManagementPage() {
     setErrorMsg('');
     setSuccessMsg('');
 
+    if (!isGeneralAdmin) {
+      setErrorMsg('Apenas administradores podem cadastrar novos membros na equipe.');
+      return;
+    }
+
     if (!username.trim() || !nome.trim()) {
       setErrorMsg('Por favor, preencha o nome de usuário e nome completo.');
       return;
     }
 
-    const roleToRegister = isGeneralAdmin ? role : 'vendedor';
+    const roleToRegister = normalizeRole(role);
 
     const res = registerUser({
       username: username.trim().toLowerCase(),
@@ -59,7 +63,7 @@ export default function TeamManagementPage() {
       return;
     }
 
-    setSuccessMsg(`Usuário "${nome}" cadastrado com sucesso com o cargo de ${roleToRegister === 'comprador' ? 'Comprador/Admin' : roleToRegister === 'cotador' ? 'Auxiliar de Cotações' : 'Vendedor'}!`);
+    setSuccessMsg(`Usuário "${nome.trim()}" cadastrado com sucesso com o cargo de ${roleToRegister === 'comprador' ? 'Comprador/Admin' : roleToRegister === 'cotador' ? 'Auxiliar de Cotações' : 'Vendedor'}!`);
     setUsername('');
     setNome('');
     setPassword('123');
@@ -77,15 +81,15 @@ export default function TeamManagementPage() {
       return;
     }
 
-    const formattedEmpresa = correctSpellingAndUppercase(empresaNome);
-    const formattedRep = correctSpellingAndUppercase(repNome || 'REPRESENTANTE DE VENDAS');
+    const formattedEmpresa = empresaNome.trim();
+    const formattedRep = repNome.trim() || 'REPRESENTANTE DE VENDAS';
 
     const res = await addOrUpdateSupplierContact({
       nome: formattedEmpresa,
       representante: formattedRep,
       telefone: repTelefone.trim(),
       email: repEmail.trim(),
-      observacao: correctSpellingAndUppercase(repObs)
+      observacao: repObs.trim()
     });
 
     if (res && res.ok === false) {
@@ -108,30 +112,32 @@ export default function TeamManagementPage() {
 
   const handleChangeRole = (targetUsername, newRole) => {
     if (!isGeneralAdmin) {
-      alert('Apenas o Administrador Geral (Juliano) pode alterar permissões e cargos de usuários.');
+      alert('Apenas o Administrador Geral pode alterar permissões e cargos de usuários.');
       return;
     }
-    updateUserRole(targetUsername, newRole);
-    setSuccessMsg(`Cargo de ${targetUsername} atualizado para ${newRole}!`);
+    if (targetUsername === user?.username) return;
+    const normalized = normalizeRole(newRole);
+    updateUserRole(targetUsername, normalized);
+    setSuccessMsg(`Cargo de ${targetUsername} atualizado para ${normalized}!`);
     setTimeout(() => setSuccessMsg(''), 3000);
   };
 
-  const handleDeleteUser = (targetUsername) => {
-    const targetUser = (users || []).find(u => u.username === targetUsername);
-    if (!isGeneralAdmin && (targetUser?.role === 'comprador' || targetUser?.role === 'admin_filial')) {
-      alert('Você não tem permissão para excluir usuários administradores.');
+  const handleDeleteUser = async (targetUsername) => {
+    if (!isGeneralAdmin) {
+      alert('Apenas administradores podem excluir usuários.');
       return;
     }
+    if (targetUsername === user?.username) return;
     if (window.confirm(`Tem certeza que deseja remover o acesso de "${targetUsername}"?`)) {
-      deleteUser(targetUsername);
+      await deleteUser(targetUsername);
       setSuccessMsg(`Acesso de ${targetUsername} removido permanentemente.`);
       setTimeout(() => setSuccessMsg(''), 3000);
     }
   };
 
-  const handleDeleteSupplier = (id, nome) => {
+  const handleDeleteSupplier = async (id, nome) => {
     if (window.confirm(`Remover "${nome}" da agenda de representantes?`)) {
-      deleteSupplierContact(id);
+      await deleteSupplierContact(id);
       setSuccessMsg(`Representante ${nome} removido da agenda.`);
       setTimeout(() => setSuccessMsg(''), 3000);
     }
@@ -164,7 +170,7 @@ export default function TeamManagementPage() {
 
           <div style={{ display: 'flex', gap: '0.75rem' }}>
             <button
-              onClick={() => setActiveTab('agenda')}
+              onClick={() => { setActiveTab('agenda'); setErrorMsg(''); setSuccessMsg(''); }}
               style={{
                 padding: '0.75rem 1.25rem', borderRadius: 'var(--radius-sm)', border: 'none', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.95rem',
                 background: activeTab === 'agenda' ? 'var(--accent-blue)' : 'rgba(255,255,255,0.05)',
@@ -175,17 +181,19 @@ export default function TeamManagementPage() {
               <Contact size={18} /> Agenda de Representantes ({(suppliers || []).length})
             </button>
 
-            <button
-              onClick={() => setActiveTab('equipe')}
-              style={{
-                padding: '0.75rem 1.25rem', borderRadius: 'var(--radius-sm)', border: 'none', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.95rem',
-                background: activeTab === 'equipe' ? 'var(--accent-blue)' : 'rgba(255,255,255,0.05)',
-                color: activeTab === 'equipe' ? '#fff' : 'var(--text-secondary)',
-                display: 'flex', alignItems: 'center', gap: '0.5rem'
-              }}
-            >
-              <Users size={18} /> Equipe & Permissões ({(users || []).length})
-            </button>
+            {isGeneralAdmin && (
+              <button
+                onClick={() => { setActiveTab('equipe'); setErrorMsg(''); setSuccessMsg(''); }}
+                style={{
+                  padding: '0.75rem 1.25rem', borderRadius: 'var(--radius-sm)', border: 'none', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.95rem',
+                  background: activeTab === 'equipe' ? 'var(--accent-blue)' : 'rgba(255,255,255,0.05)',
+                  color: activeTab === 'equipe' ? '#fff' : 'var(--text-secondary)',
+                  display: 'flex', alignItems: 'center', gap: '0.5rem'
+                }}
+              >
+                <Users size={18} /> Equipe & Permissões ({(users || []).length})
+              </button>
+            )}
           </div>
         </div>
 
@@ -207,7 +215,7 @@ export default function TeamManagementPage() {
                   <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '0.3rem' }}>Empresa / Distribuidora *</label>
                   <input 
                     type="text" 
-                    placeholder="ex: MADEREIRA RIO REAL" 
+                    placeholder="ex: MADEIREIRA RIO REAL" 
                     value={empresaNome}
                     onChange={e => setEmpresaNome(e.target.value)}
                     style={{ width: '100%', padding: '0.7rem', borderRadius: 'var(--radius-sm)', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border-color)', color: '#fff' }}
@@ -249,6 +257,17 @@ export default function TeamManagementPage() {
                 </div>
 
                 <div style={{ gridColumn: '1 / -1' }}>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '0.3rem' }}>Observação (Opcional)</label>
+                  <input 
+                    type="text" 
+                    placeholder="ex: Atende terças e quintas, pedido mínimo R$ 500..." 
+                    value={repObs}
+                    onChange={e => setRepObs(e.target.value)}
+                    style={{ width: '100%', padding: '0.7rem', borderRadius: 'var(--radius-sm)', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border-color)', color: '#fff' }}
+                  />
+                </div>
+
+                <div style={{ gridColumn: '1 / -1' }}>
                   <button 
                     type="submit"
                     style={{ width: '100%', padding: '0.8rem', background: 'var(--status-green)', color: '#fff', border: 'none', borderRadius: 'var(--radius-sm)', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', fontSize: '0.95rem' }}
@@ -282,8 +301,10 @@ export default function TeamManagementPage() {
               ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1.25rem' }}>
                   {filteredSuppliers.map((sup, idx) => {
-                    const phoneClean = (sup.telefone || '').replace(/\D/g, '');
-                    const waUrl = phoneClean ? `https://api.whatsapp.com/send?phone=${phoneClean}&text=${encodeURIComponent(`Olá ${sup.representante || ''}! Gostaria de consultar preços e prazo com a ${sup.nome}.`)}` : null;
+                    const waUrl = buildWhatsAppUrl(
+                      sup.telefone,
+                      `Olá ${sup.representante || ''}! Gostaria de consultar preços e prazo com a ${sup.nome}.`
+                    );
 
                     return (
                       <div key={sup.id || idx} style={{ background: 'rgba(0,0,0,0.25)', padding: '1.25rem', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '1rem' }}>
@@ -306,6 +327,12 @@ export default function TeamManagementPage() {
                           {sup.email && (
                             <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
                               ✉️ {sup.email}
+                            </div>
+                          )}
+
+                          {sup.observacao && (
+                            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '0.4rem', fontStyle: 'italic' }}>
+                              📝 {sup.observacao}
                             </div>
                           )}
 
@@ -349,7 +376,7 @@ export default function TeamManagementPage() {
         )}
 
         {/* TAB 2: GESTÃO DE EQUIPE DE FUNCIONÁRIOS */}
-        {activeTab === 'equipe' && (
+        {isGeneralAdmin && activeTab === 'equipe' && (
           <div style={{ display: 'grid', gap: '2rem' }}>
             
             {/* Roles Banner Explanation */}
@@ -488,9 +515,10 @@ export default function TeamManagementPage() {
                   </thead>
                   <tbody>
                     {(users || []).map((u, idx) => {
-                      const uRole = u.role || 'vendedor';
+                      const uRole = normalizeRole(u.role);
                       const isCotadorNoApproval = uRole === 'cotador';
                       const isAdmin = uRole === 'comprador';
+                      const isSelf = u.username === user?.username;
 
                       return (
                         <tr key={u.username || idx} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
@@ -506,9 +534,10 @@ export default function TeamManagementPage() {
                           <td style={{ padding: '0.85rem 0.75rem' }}>
                             <select
                               value={uRole}
-                              disabled={!isGeneralAdmin}
+                              disabled={!isGeneralAdmin || isSelf}
                               onChange={(e) => handleChangeRole(u.username, e.target.value)}
-                              style={{ padding: '0.4rem 0.6rem', borderRadius: '6px', background: 'rgba(0,0,0,0.3)', border: '1px solid var(--border-color)', color: isAdmin ? 'var(--status-green)' : isCotadorNoApproval ? 'var(--accent-blue)' : 'var(--status-yellow)', fontWeight: 'bold', fontSize: '0.8rem', cursor: isGeneralAdmin ? 'pointer' : 'not-allowed' }}
+                              title={isSelf ? 'Você não pode alterar seu próprio cargo' : undefined}
+                              style={{ padding: '0.4rem 0.6rem', borderRadius: '6px', background: 'rgba(0,0,0,0.3)', border: '1px solid var(--border-color)', color: isAdmin ? 'var(--status-green)' : isCotadorNoApproval ? 'var(--accent-blue)' : 'var(--status-yellow)', fontWeight: 'bold', fontSize: '0.8rem', cursor: isGeneralAdmin && !isSelf ? 'pointer' : 'not-allowed', opacity: isSelf ? 0.75 : 1 }}
                             >
                               <option value="comprador">👑 Comprador / Admin</option>
                               <option value="cotador">📋 Auxiliar de Cotações</option>

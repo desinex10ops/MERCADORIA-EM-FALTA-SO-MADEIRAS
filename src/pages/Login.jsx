@@ -8,14 +8,18 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [keepConnected, setKeepConnected] = useState(true);
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    setError('');
+    setIsSubmitting(true);
     try {
-      setError('');
-      login(username, password, keepConnected);
+      await login(username, password, keepConnected);
     } catch (err) {
-      setError(err.message);
+      setError(err?.message || 'Erro ao fazer login. Verifique suas credenciais.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -36,30 +40,34 @@ export default function Login() {
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
           <div>
-            <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>Usuário</label>
+            <label htmlFor="login-username" style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>Usuário</label>
             <input 
+              id="login-username"
               type="text" 
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="Ex: admin"
+              autoComplete="username"
               style={{
                 width: '100%', padding: '0.75rem 1rem', borderRadius: 'var(--radius-sm)', 
-                background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border-color)',
+                background: 'var(--input-bg)', border: '1px solid var(--border-color)',
                 color: 'var(--text-primary)', transition: 'border-color var(--transition-fast)'
               }}
               required 
             />
           </div>
           <div>
-            <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>Senha</label>
+            <label htmlFor="login-password" style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>Senha</label>
             <input 
+              id="login-password"
               type="password" 
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Qualquer senha"
+              placeholder="Digite sua senha"
+              autoComplete="current-password"
               style={{
                 width: '100%', padding: '0.75rem 1rem', borderRadius: 'var(--radius-sm)', 
-                background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border-color)',
+                background: 'var(--input-bg)', border: '1px solid var(--border-color)',
                 color: 'var(--text-primary)'
               }}
               required 
@@ -79,11 +87,16 @@ export default function Login() {
             </label>
           </div>
 
-          <button type="submit" style={{
-            background: 'var(--accent-blue)', color: 'var(--text-primary)', padding: '0.75rem', borderRadius: 'var(--radius-sm)',
-            border: 'none', fontWeight: '600', cursor: 'pointer', marginTop: '1rem'
-          }}>
-            Entrar
+          <button 
+            type="submit" 
+            disabled={isSubmitting}
+            style={{
+              background: 'var(--accent-blue)', color: '#fff', padding: '0.75rem', borderRadius: 'var(--radius-sm)',
+              border: 'none', fontWeight: '600', cursor: isSubmitting ? 'not-allowed' : 'pointer',
+              opacity: isSubmitting ? 0.7 : 1, marginTop: '1rem'
+            }}
+          >
+            {isSubmitting ? 'Entrando...' : 'Entrar'}
           </button>
         </form>
 

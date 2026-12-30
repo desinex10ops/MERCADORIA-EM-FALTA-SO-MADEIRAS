@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Calculator,
@@ -13,25 +13,19 @@ import {
   AlertCircle,
   ShoppingCart,
 } from 'lucide-react';
+import {
+  formatBRL,
+  toCents,
+  fromCents,
+  buildWhatsAppUrl,
+  normStr,
+} from '../lib/formatters';
 
-const brlFormatter = new Intl.NumberFormat('pt-BR', {
-  style: 'currency',
-  currency: 'BRL',
-});
+const MAX_QTY = 999999;
 
-const formatCurrency = (value) => {
-  const num = Number(value);
-  return brlFormatter.format(Number.isFinite(num) ? num : 0);
-};
+const formatCurrency = (value) => formatBRL(value);
 
-const normStr = (val) =>
-  String(val || '')
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-
-const getItemKey = (item, fallbackIdx = 0) => {
+const getBaseItemKey = (item, fallbackIdx = 0) => {
   if (item?.id !== undefined && item?.id !== null && String(item.id).trim() !== '') {
     return `id:${String(item.id)}`;
   }
@@ -39,26 +33,28 @@ const getItemKey = (item, fallbackIdx = 0) => {
   return normalizedName ? `name:${normalizedName}` : `idx:${fallbackIdx}`;
 };
 
-const sanitizeQty = (val) => {
-  const num = parseInt(val, 10);
-  return Number.isFinite(num) && num > 0 ? num : 0;
+const clampQtyInt = (val) => {
+  if (val === '' || val === null || val === undefined) return 0;
+  const num = parseInt(String(val), 10);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.min(num, MAX_QTY);
 };
+
+const sanitizeQtyInput = (rawValue) => {
+  if (rawValue === '' || rawValue === null || rawValue === undefined) return '';
+  const num = parseInt(String(rawValue), 10);
+  if (!Number.isFinite(num) || num < 0) return '0';
+  return String(Math.min(num, MAX_QTY));
+};
+
+const hasNonEmptyId = (obj) =>
+  obj?.id !== null && obj?.id !== undefined && String(obj.id).trim() !== '';
 
 const formatPrintDateTime = (date = new Date()) => {
   const pad = (n) => String(n).padStart(2, '0');
   return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} às ${pad(
     date.getHours()
   )}:${pad(date.getMinutes())}`;
-};
-
-const buildWhatsAppUrl = (phone, text) => {
-  const digits = String(phone || '').replace(/\D/g, '');
-  const encoded = encodeURIComponent(text);
-  if (!digits) {
-    return `https://api.whatsapp.com/send?text=${encoded}`;
-  }
-  const normalizedPhone = digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
-  return `https://api.whatsapp.com/send?phone=${normalizedPhone}&text=${encoded}`;
 };
 
 export default function QuoteSimulationPanel({
@@ -68,180 +64,282 @@ export default function QuoteSimulationPanel({
   storeName = 'Só Madeiras',
   onConfirmSupplierOrder,
 }) {
+  // Guarantee unique React keys when generating rows (append #count if a key repeats)
+  const keyedItems = useMemo(() => {
+    const seen = new Map();
+    return items.map((item, idx) => {
+      const baseKey = getBaseItemKey(item, idx);
+      const count = (seen.get(baseKey) || 0) + 1;
+      seen.set(baseKey, count);
+      const key = count > 1 ? `${baseKey}#${count}` : baseKey;
+      return { item, key };
+    });
+  }, [items]);
+
   const [quantities, setQuantities] = useState(() => {
     const initial = {};
+    const seen = new Map();
     items.forEach((item, idx) => {
-      initial[getItemKey(item, idx)] = sanitizeQty(item.defaultQty);
+      const baseKey = getBaseItemKey(item, idx);
+      const count = (seen.get(baseKey) || 0) + 1;
+      seen.set(baseKey, count);
+      const key = count > 1 ? `${baseKey}#${count}` : baseKey;
+      initial[key] = String(clampQtyInt(item.defaultQty));
     });
     return initial;
   });
 
   const [printTimestamp, setPrintTimestamp] = useState(() => formatPrintDateTime());
+  const printRafRef = useRef(null);
+  const printRaf2Ref = useRef(null);
+  const isPrintingRef = useRef(false);
 
-  // Ensure any newly introduced items get their defaultQty without overwriting user edits
+  // Add newly introduced items and prune removed item keys without overwriting user edits
   useEffect(() => {
     setQuantities((prev) => {
+      const validKeys = new Set(keyedItems.map((entry) => entry.key));
       let changed = false;
-      const next = { ...prev };
-      items.forEach((item, idx) => {
-        const key = getItemKey(item, idx);
-        if (!(key in next)) {
-          next[key] = sanitizeQty(item.defaultQty);
+      const next = {};
+
+      Object.keys(prev).forEach((k) => {
+        if (validKeys.has(k)) {
+          next[k] = prev[k];
+        } else {
           changed = true;
         }
       });
+
+      keyedItems.forEach(({ item, key }) => {
+        if (!(key in next)) {
+          next[key] = String(clampQtyInt(item.defaultQty));
+          changed = true;
+        }
+      });
+
       return changed ? next : prev;
     });
-  }, [items]);
+  }, [keyedItems]);
 
-  // Clean up printing class if component unmounts during print
+  // Clean up printing class and pending rAFs cleanly
   useEffect(() => {
     const handleAfterPrint = () => {
+      isPrintingRef.current = false;
       document.body.classList.remove('printing-simulation');
     };
     window.addEventListener('afterprint', handleAfterPrint);
     return () => {
       window.removeEventListener('afterprint', handleAfterPrint);
+      if (printRafRef.current !== null) {
+        cancelAnimationFrame(printRafRef.current);
+        printRafRef.current = null;
+      }
+      if (printRaf2Ref.current !== null) {
+        cancelAnimationFrame(printRaf2Ref.current);
+        printRaf2Ref.current = null;
+      }
       document.body.classList.remove('printing-simulation');
     };
   }, []);
 
-  // Build comparison rows for each product
+  // Build normalized lookup map for supplierOverrides (supporting id and normStr name keys)
+  const normalizedOverrides = useMemo(() => {
+    const map = new Map();
+    if (!supplierOverrides || typeof supplierOverrides !== 'object') return map;
+    Object.entries(supplierOverrides).forEach(([k, v]) => {
+      const normKey = normStr(k);
+      if (normKey && v) {
+        map.set(normKey, v);
+      }
+    });
+    return map;
+  }, [supplierOverrides]);
+
+  // Build comparison rows for each product (all currency math in integer centavos)
   const evaluatedItems = useMemo(() => {
-    return items.map((item, idx) => {
-      const key = getItemKey(item, idx);
+    return keyedItems.map(({ item, key }) => {
       const validOffers = [];
+      const itemHasId = hasNonEmptyId(item);
+      const itemNormName = normStr(item?.produto_nome);
 
       supplierQuotes.forEach((quote) => {
         if (!quote || !Array.isArray(quote.items)) return;
-        const matched = quote.items.find(
-          (it) =>
-            (it?.id && item?.id && String(it.id) === String(item.id)) ||
-            normStr(it?.produto_nome) === normStr(item?.produto_nome)
-        );
-        if (!matched) return;
-        const numericPrice = Number(matched.price);
-        if (matched.indisponivel || !Number.isFinite(numericPrice) || numericPrice <= 0) return;
+
+        // Match strictly by id when BOTH have non-empty id; otherwise by non-empty normStr(produto_nome)
+        const matchingEntries = quote.items.filter((it) => {
+          if (!it) return false;
+          if (itemHasId && hasNonEmptyId(it)) {
+            return String(it.id).trim() === String(item.id).trim();
+          }
+          const itNormName = normStr(it.produto_nome);
+          return Boolean(itemNormName && itNormName && itNormName === itemNormName);
+        });
+
+        if (matchingEntries.length === 0) return;
+
+        // Prefer valid offers (!indisponivel && price > 0) and pick the lowest price
+        let bestEntry = null;
+        let bestPriceCents = Infinity;
+        matchingEntries.forEach((entry) => {
+          const numericPrice = Number(entry.price);
+          if (entry.indisponivel || !Number.isFinite(numericPrice) || numericPrice <= 0) return;
+          const priceCents = toCents(numericPrice);
+          if (priceCents > 0 && priceCents < bestPriceCents) {
+            bestPriceCents = priceCents;
+            bestEntry = entry;
+          }
+        });
+
+        if (!bestEntry || !Number.isFinite(bestPriceCents)) return;
 
         validOffers.push({
           supplierName: quote.supplierName || 'Fornecedor',
+          supplierKey: normStr(quote.supplierName || 'Fornecedor'),
           supplierPhone: quote.supplierPhone || '',
           supplierQuote: quote,
-          quoteItem: matched,
-          price: numericPrice,
+          quoteItem: bestEntry,
+          priceCents: bestPriceCents,
+          price: fromCents(bestPriceCents),
         });
       });
 
       const hasQuote = validOffers.length > 0;
       let bestOffer = null;
-      let maxPrice = 0;
+      let maxPriceCents = 0;
       let isOverridden = false;
+      let unavailableOverrideName = null;
 
       if (hasQuote) {
-        const sorted = [...validOffers].sort((a, b) => a.price - b.price);
+        const sorted = [...validOffers].sort((a, b) => a.priceCents - b.priceCents);
         bestOffer = sorted[0];
-        maxPrice = sorted[sorted.length - 1].price;
+        maxPriceCents = sorted[sorted.length - 1].priceCents;
 
         const overrideName =
-          supplierOverrides?.[item.produto_nome] ??
-          supplierOverrides?.[normStr(item.produto_nome)];
+          (itemHasId ? normalizedOverrides.get(normStr(String(item.id))) : undefined) ??
+          (itemNormName ? normalizedOverrides.get(itemNormName) : undefined);
 
         if (overrideName) {
           const overrideMatch = validOffers.find(
-            (offer) => normStr(offer.supplierName) === normStr(overrideName)
+            (offer) => offer.supplierKey === normStr(overrideName)
           );
           if (overrideMatch) {
             bestOffer = overrideMatch;
             isOverridden = true;
+          } else {
+            unavailableOverrideName = String(overrideName);
           }
         }
       }
 
-      const qty = sanitizeQty(quantities[key]);
-      const bestPrice = bestOffer ? bestOffer.price : 0;
-      const subtotal = hasQuote ? bestPrice * qty : 0;
-      const maxSubtotal = hasQuote ? maxPrice * qty : 0;
-      const itemSavings = hasQuote && maxPrice > bestPrice ? (maxPrice - bestPrice) * qty : 0;
+      const rawQty = quantities[key];
+      const qtyDisplay = rawQty === undefined ? String(clampQtyInt(item.defaultQty)) : String(rawQty);
+      const qty = clampQtyInt(qtyDisplay);
+      const bestPriceCents = bestOffer ? bestOffer.priceCents : 0;
+      const subtotalCents = hasQuote ? bestPriceCents * qty : 0;
+      const maxSubtotalCents = hasQuote ? maxPriceCents * qty : 0;
+      const itemSavingsCents =
+        hasQuote && maxPriceCents > bestPriceCents ? (maxPriceCents - bestPriceCents) * qty : 0;
 
       return {
         key,
         item,
         hasQuote,
         bestOffer,
-        bestPrice,
-        maxPrice,
+        bestPriceCents,
+        bestPrice: fromCents(bestPriceCents),
+        maxPriceCents,
+        maxPrice: fromCents(maxPriceCents),
         isOverridden,
+        unavailableOverrideName,
         qty,
-        subtotal,
-        maxSubtotal,
-        itemSavings,
+        qtyDisplay,
+        subtotalCents,
+        subtotal: fromCents(subtotalCents),
+        maxSubtotalCents,
+        maxSubtotal: fromCents(maxSubtotalCents),
+        itemSavingsCents,
+        itemSavings: fromCents(itemSavingsCents),
         offerCount: validOffers.length,
       };
     });
-  }, [items, supplierQuotes, supplierOverrides, quantities]);
+  }, [keyedItems, supplierQuotes, normalizedOverrides, quantities]);
 
-  // Global simulation totals
+  // Global simulation totals (integer centavos)
   const summary = useMemo(() => {
-    let totalOptimized = 0;
-    let totalWorst = 0;
+    let totalOptimizedCents = 0;
+    let totalWorstCents = 0;
     let totalUnits = 0;
     let activeProductCount = 0;
 
     evaluatedItems.forEach((row) => {
       if (row.hasQuote && row.qty > 0) {
-        totalOptimized += row.subtotal;
-        totalWorst += row.maxSubtotal;
+        totalOptimizedCents += row.subtotalCents;
+        totalWorstCents += row.maxSubtotalCents;
         totalUnits += row.qty;
         activeProductCount += 1;
       }
     });
 
-    const totalSavings = Math.max(0, totalWorst - totalOptimized);
-    const savingsPercent = totalWorst > 0 ? (totalSavings / totalWorst) * 100 : 0;
+    const totalSavingsCents = Math.max(0, totalWorstCents - totalOptimizedCents);
+    const savingsPercent =
+      totalWorstCents > 0 ? (totalSavingsCents / totalWorstCents) * 100 : 0;
 
     return {
-      totalOptimized,
-      totalWorst,
-      totalSavings,
+      totalOptimizedCents,
+      totalOptimized: fromCents(totalOptimizedCents),
+      totalWorstCents,
+      totalWorst: fromCents(totalWorstCents),
+      totalSavingsCents,
+      totalSavings: fromCents(totalSavingsCents),
       savingsPercent,
       totalUnits,
       activeProductCount,
     };
   }, [evaluatedItems]);
 
-  // Group allocated products (qty > 0) by winning supplier
+  // Group allocated products (qty > 0) by normalized supplier name
   const supplierOrders = useMemo(() => {
     const map = new Map();
 
     evaluatedItems.forEach((row) => {
       if (!row.hasQuote || row.qty <= 0 || !row.bestOffer) return;
       const supName = row.bestOffer.supplierName;
-      if (!map.has(supName)) {
-        map.set(supName, {
+      const supKey = normStr(supName) || supName;
+      if (!map.has(supKey)) {
+        map.set(supKey, {
+          supplierKey: supKey,
           supplierName: supName,
           supplierPhone: row.bestOffer.supplierPhone || '',
           supplierQuote: row.bestOffer.supplierQuote,
           items: [],
+          totalValueCents: 0,
           totalValue: 0,
           totalUnits: 0,
         });
       }
-      const group = map.get(supName);
+      const group = map.get(supKey);
+      if (!group.supplierPhone && row.bestOffer.supplierPhone) {
+        group.supplierPhone = row.bestOffer.supplierPhone;
+      }
       group.items.push({
         id: row.item.id,
         produto_nome: row.item.produto_nome,
         qty: row.qty,
+        unitPriceCents: row.bestPriceCents,
         unitPrice: row.bestPrice,
+        maxPriceCents: row.maxPriceCents,
         maxPrice: row.maxPrice,
+        subtotalCents: row.subtotalCents,
         subtotal: row.subtotal,
+        itemSavingsCents: row.itemSavingsCents,
         itemSavings: row.itemSavings,
         quoteItem: row.bestOffer.quoteItem,
       });
-      group.totalValue += row.subtotal;
+      group.totalValueCents += row.subtotalCents;
+      group.totalValue = fromCents(group.totalValueCents);
       group.totalUnits += row.qty;
     });
 
-    return Array.from(map.values()).sort((a, b) => b.totalValue - a.totalValue);
+    return Array.from(map.values()).sort((a, b) => b.totalValueCents - a.totalValueCents);
   }, [evaluatedItems]);
 
   const activeSimulatedRows = useMemo(
@@ -250,44 +348,49 @@ export default function QuoteSimulationPanel({
   );
 
   const handleQtyChange = (key, rawValue) => {
-    if (rawValue === '') {
-      setQuantities((prev) => ({ ...prev, [key]: 0 }));
-      return;
-    }
-    const parsed = parseInt(rawValue, 10);
     setQuantities((prev) => ({
       ...prev,
-      [key]: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
+      [key]: sanitizeQtyInput(rawValue),
     }));
   };
 
   const handleZeroAll = () => {
     const next = {};
-    items.forEach((item, idx) => {
-      next[getItemKey(item, idx)] = 0;
+    keyedItems.forEach(({ key }) => {
+      next[key] = '0';
     });
     setQuantities(next);
   };
 
   const handleUseSuggested = () => {
     const next = {};
-    items.forEach((item, idx) => {
-      next[getItemKey(item, idx)] = sanitizeQty(item.defaultQty);
+    keyedItems.forEach(({ item, key }) => {
+      next[key] = String(clampQtyInt(item.defaultQty));
     });
     setQuantities(next);
   };
 
   const handlePrint = () => {
+    if (isPrintingRef.current) return;
+    isPrintingRef.current = true;
     setPrintTimestamp(formatPrintDateTime(new Date()));
     document.body.classList.add('printing-simulation');
-    requestAnimationFrame(() => {
-      try {
-        window.print();
-      } finally {
-        setTimeout(() => {
+
+    if (printRafRef.current !== null) cancelAnimationFrame(printRafRef.current);
+    if (printRaf2Ref.current !== null) cancelAnimationFrame(printRaf2Ref.current);
+
+    // Wait two frames so React commits the updated timestamp before opening print dialog
+    printRafRef.current = requestAnimationFrame(() => {
+      printRafRef.current = null;
+      printRaf2Ref.current = requestAnimationFrame(() => {
+        printRaf2Ref.current = null;
+        try {
+          window.print();
+        } catch {
+          isPrintingRef.current = false;
           document.body.classList.remove('printing-simulation');
-        }, 300);
-      }
+        }
+      });
     });
   };
 
@@ -413,59 +516,70 @@ export default function QuoteSimulationPanel({
         {supplierOrders.length === 0 ? (
           <p className="spr-empty">Nenhum pedido gerado para esta simulação.</p>
         ) : (
-          supplierOrders.map((order) => (
-            <div key={order.supplierName} className="spr-supplier-card">
-              <div className="spr-supplier-header">
-                <div>
-                  <div className="spr-supplier-name">{order.supplierName}</div>
-                  {order.supplierPhone && (
-                    <div className="spr-supplier-meta">Tel: {order.supplierPhone}</div>
-                  )}
-                  {(order.supplierQuote?.paymentTerms || order.supplierQuote?.deliveryDate) && (
-                    <div className="spr-supplier-meta">
-                      {order.supplierQuote?.paymentTerms
-                        ? `Pagamento: ${order.supplierQuote.paymentTerms}`
-                        : ''}
-                      {order.supplierQuote?.paymentTerms && order.supplierQuote?.deliveryDate
-                        ? ' • '
-                        : ''}
-                      {order.supplierQuote?.deliveryDate
-                        ? `Entrega: ${order.supplierQuote.deliveryDate}`
-                        : ''}
+          supplierOrders.map((order) => {
+            const minOrderCents = toCents(order.supplierQuote?.minOrderValue || 0);
+            const belowMinOrder = minOrderCents > 0 && order.totalValueCents < minOrderCents;
+            const missingMinOrder = fromCents(Math.max(0, minOrderCents - order.totalValueCents));
+            return (
+              <div key={order.supplierKey} className="spr-supplier-card">
+                <div className="spr-supplier-header">
+                  <div>
+                    <div className="spr-supplier-name">{order.supplierName}</div>
+                    {order.supplierPhone && (
+                      <div className="spr-supplier-meta">Tel: {order.supplierPhone}</div>
+                    )}
+                    {(order.supplierQuote?.paymentTerms || order.supplierQuote?.deliveryDate) && (
+                      <div className="spr-supplier-meta">
+                        {order.supplierQuote?.paymentTerms
+                          ? `Pagamento: ${order.supplierQuote.paymentTerms}`
+                          : ''}
+                        {order.supplierQuote?.paymentTerms && order.supplierQuote?.deliveryDate
+                          ? ' • '
+                          : ''}
+                        {order.supplierQuote?.deliveryDate
+                          ? `Entrega: ${order.supplierQuote.deliveryDate}`
+                          : ''}
+                      </div>
+                    )}
+                  </div>
+                  <div className="spr-supplier-total">
+                    <div className="spr-metric-label">Total do Pedido</div>
+                    <div className="spr-supplier-total-val">
+                      {formatCurrency(order.totalValue)}
                     </div>
-                  )}
-                </div>
-                <div className="spr-supplier-total">
-                  <div className="spr-metric-label">Total do Pedido</div>
-                  <div className="spr-supplier-total-val">
-                    {formatCurrency(order.totalValue)}
                   </div>
                 </div>
-              </div>
-              <table className="spr-table spr-table-compact">
-                <thead>
-                  <tr>
-                    <th>Produto</th>
-                    <th className="spr-center">Qtd</th>
-                    <th className="spr-right">Preço Unit.</th>
-                    <th className="spr-right">Subtotal</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {order.items.map((it, i) => (
-                    <tr key={`${order.supplierName}-${it.id || it.produto_nome}-${i}`}>
-                      <td>{it.produto_nome}</td>
-                      <td className="spr-center">{it.qty}</td>
-                      <td className="spr-right">{formatCurrency(it.unitPrice)}</td>
-                      <td className="spr-right">
-                        <strong>{formatCurrency(it.subtotal)}</strong>
-                      </td>
+                {belowMinOrder && (
+                  <div className="spr-supplier-meta" style={{ color: '#b45309', fontWeight: 600, marginBottom: '0.4rem' }}>
+                    ⚠ Abaixo do pedido mínimo: {formatCurrency(fromCents(minOrderCents))} (faltam{' '}
+                    {formatCurrency(missingMinOrder)})
+                  </div>
+                )}
+                <table className="spr-table spr-table-compact">
+                  <thead>
+                    <tr>
+                      <th>Produto</th>
+                      <th className="spr-center">Qtd</th>
+                      <th className="spr-right">Preço Unit.</th>
+                      <th className="spr-right">Subtotal</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ))
+                  </thead>
+                  <tbody>
+                    {order.items.map((it, i) => (
+                      <tr key={`${order.supplierKey}-${it.id || it.produto_nome}-${i}`}>
+                        <td>{it.produto_nome}</td>
+                        <td className="spr-center">{it.qty}</td>
+                        <td className="spr-right">{formatCurrency(it.unitPrice)}</td>
+                        <td className="spr-right">
+                          <strong>{formatCurrency(it.subtotal)}</strong>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })
         )}
       </div>
     </div>
@@ -777,20 +891,32 @@ export default function QuoteSimulationPanel({
                       </td>
                       <td style={{ padding: '0.65rem', color: 'var(--text-primary)' }}>
                         {row.hasQuote ? (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                            <span>{row.bestOffer?.supplierName}</span>
-                            {row.isOverridden && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                              <span>{row.bestOffer?.supplierName}</span>
+                              {row.isOverridden && (
+                                <span
+                                  style={{
+                                    fontSize: '0.68rem',
+                                    fontWeight: 600,
+                                    padding: '0.1rem 0.4rem',
+                                    borderRadius: 'var(--radius-full)',
+                                    background: 'var(--status-yellow-transparent)',
+                                    color: 'var(--status-yellow)',
+                                  }}
+                                >
+                                  Manual
+                                </span>
+                              )}
+                            </div>
+                            {row.unavailableOverrideName && (
                               <span
                                 style={{
                                   fontSize: '0.68rem',
-                                  fontWeight: 600,
-                                  padding: '0.1rem 0.4rem',
-                                  borderRadius: 'var(--radius-full)',
-                                  background: 'var(--status-yellow-transparent)',
                                   color: 'var(--status-yellow)',
                                 }}
                               >
-                                Manual
+                                ({row.unavailableOverrideName} indisponível)
                               </span>
                             )}
                           </div>
@@ -822,9 +948,10 @@ export default function QuoteSimulationPanel({
                         <input
                           type="number"
                           min="0"
+                          max={MAX_QTY}
                           step="1"
                           disabled={!row.hasQuote}
-                          value={row.qty}
+                          value={row.qtyDisplay}
                           onChange={(e) => handleQtyChange(row.key, e.target.value)}
                           aria-label={`Quantidade de ${row.item.produto_nome}`}
                           style={{
@@ -948,8 +1075,10 @@ export default function QuoteSimulationPanel({
               }}
             >
               {supplierOrders.map((order) => {
-                const minOrder = Number(order.supplierQuote?.minOrderValue || 0);
-                const belowMinOrder = minOrder > 0 && order.totalValue < minOrder;
+                const minOrderCents = toCents(order.supplierQuote?.minOrderValue || 0);
+                const belowMinOrder = minOrderCents > 0 && order.totalValueCents < minOrderCents;
+                const minOrderValue = fromCents(minOrderCents);
+                const missingMinOrder = fromCents(Math.max(0, minOrderCents - order.totalValueCents));
                 const whatsappUrl = buildWhatsAppUrl(
                   order.supplierPhone,
                   buildOrderWhatsAppMessage(order)
@@ -957,7 +1086,7 @@ export default function QuoteSimulationPanel({
 
                 return (
                   <div
-                    key={order.supplierName}
+                    key={order.supplierKey}
                     style={{
                       display: 'flex',
                       flexDirection: 'column',
@@ -1044,8 +1173,8 @@ export default function QuoteSimulationPanel({
                         }}
                       >
                         <AlertCircle size={14} style={{ flexShrink: 0 }} />
-                        Pedido mínimo: {formatCurrency(minOrder)} (faltam{' '}
-                        {formatCurrency(minOrder - order.totalValue)})
+                        Pedido mínimo: {formatCurrency(minOrderValue)} (faltam{' '}
+                        {formatCurrency(missingMinOrder)})
                       </div>
                     )}
 
@@ -1075,7 +1204,7 @@ export default function QuoteSimulationPanel({
                         <tbody>
                           {order.items.map((it, i) => (
                             <tr
-                              key={`${order.supplierName}-${it.id || it.produto_nome}-${i}`}
+                              key={`${order.supplierKey}-${it.id || it.produto_nome}-${i}`}
                               style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}
                             >
                               <td

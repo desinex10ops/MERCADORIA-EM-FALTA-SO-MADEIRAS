@@ -14,32 +14,48 @@ import EconomyPage from './pages/EconomyPage';
 import NotificationsPage from './pages/NotificationsPage';
 import SettingsPage from './pages/SettingsPage';
 
+export function getEffectiveRole(user) {
+  if (!user || !user.role) return null;
+  return user.role === 'admin_filial' ? 'comprador' : user.role;
+}
+
+function getDashboardPath(role) {
+  if (role === 'vendedor') return '/vendedor';
+  if (role === 'comprador' || role === 'cotador') return '/comprador';
+  return '/login';
+}
+
 function PrivateRoute({ children, allowedRoles, roleRequired }) {
   const { user } = useAuth();
   
   if (!user) return <Navigate to="/login" replace />;
 
-  const effectiveRole = user.role === 'admin_filial' ? 'comprador' : user.role;
+  const effectiveRole = getEffectiveRole(user);
+  if (!effectiveRole) {
+    return <Navigate to="/login" replace />;
+  }
 
   if (roleRequired && effectiveRole !== roleRequired) {
-    const target = effectiveRole === 'vendedor' ? '/vendedor' : '/comprador';
-    return <Navigate to={target} replace />;
+    return <Navigate to={getDashboardPath(effectiveRole)} replace />;
   }
   if (allowedRoles && !allowedRoles.includes(effectiveRole)) {
-    const target = effectiveRole === 'vendedor' ? '/vendedor' : '/comprador';
-    return <Navigate to={target} replace />;
+    return <Navigate to={getDashboardPath(effectiveRole)} replace />;
   }
   return children;
 }
 
 function App() {
   const { user } = useAuth();
+  const effectiveRole = getEffectiveRole(user);
+  const dashboardPath = getDashboardPath(effectiveRole);
 
   return (
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={
-          user ? <Navigate to="/" /> : <Login />
+          user && effectiveRole && dashboardPath !== '/login'
+            ? <Navigate to={dashboardPath} replace />
+            : <Login />
         } />
 
         {/* Public Supplier Quotation Route */}
@@ -47,8 +63,7 @@ function App() {
         
         {/* Root Redirect based on role */}
         <Route path="/" element={
-          !user ? <Navigate to="/login" /> :
-          user.role === 'vendedor' ? <Navigate to="/vendedor" /> : <Navigate to="/comprador" />
+          !user ? <Navigate to="/login" replace /> : <Navigate to={dashboardPath} replace />
         } />
 
         <Route path="/vendedor" element={
@@ -94,12 +109,12 @@ function App() {
         } />
 
         <Route path="/configuracoes" element={
-          <PrivateRoute allowedRoles={['comprador', 'cotador']}>
+          <PrivateRoute allowedRoles={['comprador']}>
             <SettingsPage />
           </PrivateRoute>
         } />
 
-        <Route path="*" element={<Navigate to="/" />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   );

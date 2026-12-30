@@ -1,7 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useData } from '../context/DataContext';
-import { Hexagon, CheckCircle2, Send, ShoppingBag, Truck, Calendar, Loader2 } from 'lucide-react';
+import { Hexagon, CheckCircle2, Send, ShoppingBag, Loader2 } from 'lucide-react';
+import { parsePrice, formatBRL } from '../lib/formatters';
 
 export default function SupplierQuotePage() {
   const [searchParams] = useSearchParams();
@@ -14,7 +15,13 @@ export default function SupplierQuotePage() {
     [itemsParam]
   );
   const idParam = searchParams.get('id');
-  const [quoteLinkId] = useState(() => idParam || 'quote_' + Date.now());
+  const [quoteLinkId, setQuoteLinkId] = useState(() => idParam || 'quote_' + Date.now());
+
+  useEffect(() => {
+    if (idParam) {
+      setQuoteLinkId(idParam);
+    }
+  }, [idParam]);
 
   const [supplierName, setSupplierName] = useState('');
   const [representativeName, setRepresentativeName] = useState('');
@@ -31,14 +38,29 @@ export default function SupplierQuotePage() {
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [submitError, setSubmitError] = useState('');
 
-  // Find requested records based on itemIds query param (supports full IDs and short prefixes) or all active pending records
+  // Find requested records based on itemIds query param (exact match first, then unique prefix >= 6) or all active pending records
   const requestedItems = useMemo(() => {
+    const activeRecords = records.filter(
+      r => !r.chegou && r.status_compra !== 'Comprou' && r.status_compra !== 'Comprado'
+    );
     if (itemIds.length > 0) {
-      return records.filter(r =>
-        itemIds.some(tok => String(r.id) === tok || (tok.length >= 6 && String(r.id).startsWith(tok)))
-      );
+      const matchedIds = new Set();
+      itemIds.forEach(tok => {
+        const exact = activeRecords.filter(r => String(r.id) === tok);
+        if (exact.length > 0) {
+          exact.forEach(r => matchedIds.add(String(r.id)));
+          return;
+        }
+        if (tok.length >= 6) {
+          const prefixMatches = activeRecords.filter(r => String(r.id).startsWith(tok));
+          if (prefixMatches.length === 1) {
+            matchedIds.add(String(prefixMatches[0].id));
+          }
+        }
+      });
+      return activeRecords.filter(r => matchedIds.has(String(r.id)));
     }
-    return records.filter(r => !r.chegou && r.status_compra !== 'Comprou' && r.status_compra !== 'Comprado');
+    return activeRecords;
   }, [records, itemIds]);
 
   const handlePriceChange = (id, val) => {
@@ -62,6 +84,8 @@ export default function SupplierQuotePage() {
       const nextState = !prev[id];
       if (nextState) {
         setPrices(p => ({ ...p, [id]: '' }));
+        setPackPrices(pp => ({ ...pp, [id]: '' }));
+        setPackSizes(ps => ({ ...ps, [id]: '' }));
       }
       return { ...prev, [id]: nextState };
     });
@@ -69,49 +93,90 @@ export default function SupplierQuotePage() {
 
   const handleSubmitQuote = async (e) => {
     e.preventDefault();
+    setSubmitError('');
+
     if (!supplierName.trim()) {
-      alert('Por favor, informe o nome da sua empresa/distribuidora.');
+      setSubmitError('Por favor, informe o nome da sua empresa/distribuidora.');
       return;
     }
 
-    setSubmitError('');
-    setIsSubmitting(true);
+    const trimmedMinOrder = minOrderValue.trim();
+    const parsedMinOrder = trimmedMinOrder ? parsePrice(trimmedMinOrder) : 0;
+    if (trimmedMinOrder && parsedMinOrder === null) {
+      setSubmitError('O valor mínimo por pedido informado é inválido. Use um número positivo como 1.500,00.');
+      return;
+    }
 
-    try {
-      const itemsSummary = requestedItems.map(item => {
-        const suggestedQty = item.quantidade_ideal ? Math.max(Number(item.quantidade_ideal || 0) - Number(item.quantidade_atual || 0), 1) : 10;
-        const isItemUnavailable = !!unavailable[item.id];
-        const mode = packModes[item.id] || 'unit';
+    const allUnavailable = requestedItems.length > 0 && requestedItems.every(item => !!unavailable[item.id]);
+    if (allUnavailable) {
+      const confirmed = window.confirm(
+        'Todos os itens estão marcados como "Não tenho o produto". Deseja enviar a cotação mesmo assim?'
+      );
+      if (!confirmed) return;
+    }
 
-        let finalUnitPrice = null;
-        let packInfo = null;
+    const validationErrors = [];
+    let unroundedTotal = 0;
 
-        if (!isItemUnavailable) {
-          if (mode === 'pack') {
-            const size = Number(packSizes[item.id]) || 1;
-            const pPrice = Number(packPrices[item.id]) || 0;
-            if (size > 0 && pPrice > 0) {
-              finalUnitPrice = pPrice / size;
-              packInfo = `Pacote c/ ${size} un (R$ ${pPrice.toFixed(2)}/pct)`;
-            }
+    const itemsSummary = requestedItems.map(item => {
+      const suggestedQty = item.quantidade_ideal ? Math.max(Number(item.quantidade_ideal || 0) - Number(item.quantidade_atual || 0), 1) : 10;
+      const isItemUnavailable = !!unavailable[item.id];
+      const mode = packModes[item.id] || 'unit';
+
+      let finalUnitPrice = null;
+      let packInfo = null;
+
+      if (!isItemUnavailable) {
+        if (mode === 'pack') {
+          const rawSize = Number(packSizes[item.id]);
+          const pPrice = parsePrice(packPrices[item.id]);
+          if (!Number.isFinite(rawSize) || rawSize <= 0) {
+            validationErrors.push(`${item.produto_nome}: informe uma quantidade no pacote maior que zero.`);
+          } else if (pPrice === null || pPrice <= 0) {
+            validationErrors.push(`${item.produto_nome}: informe um preço total do pacote válido (maior que zero).`);
           } else {
-            finalUnitPrice = prices[item.id] ? Number(prices[item.id]) : null;
+            const unitCalc = pPrice / rawSize;
+            if (!Number.isFinite(unitCalc) || unitCalc <= 0) {
+              validationErrors.push(`${item.produto_nome}: preço unitário calculado inválido.`);
+            } else {
+              finalUnitPrice = unitCalc;
+              packInfo = `Pacote c/ ${rawSize} un (${formatBRL(pPrice)}/pct)`;
+            }
+          }
+        } else {
+          const unitVal = parsePrice(prices[item.id]);
+          if (unitVal === null || unitVal <= 0) {
+            validationErrors.push(`${item.produto_nome}: informe um preço unitário válido (maior que zero).`);
+          } else {
+            finalUnitPrice = unitVal;
           }
         }
+      }
 
-        return {
-          id: item.id,
-          produto_nome: item.produto_nome,
-          setor: item.setor || 'Geral',
-          quantidade: suggestedQty,
-          price: finalUnitPrice ? Math.round(finalUnitPrice * 100) / 100 : null,
-          packInfo: packInfo,
-          indisponivel: isItemUnavailable
-        };
-      });
+      if (finalUnitPrice !== null) {
+        unroundedTotal += finalUnitPrice * suggestedQty;
+      }
 
-      const totalValue = itemsSummary.reduce((acc, curr) => acc + ((curr.price || 0) * curr.quantidade), 0);
+      return {
+        id: item.id,
+        produto_nome: item.produto_nome,
+        setor: item.setor || 'Geral',
+        quantidade: suggestedQty,
+        price: finalUnitPrice !== null ? Math.round(finalUnitPrice * 100) / 100 : null,
+        packInfo: packInfo,
+        indisponivel: isItemUnavailable
+      };
+    });
 
+    if (validationErrors.length > 0) {
+      setSubmitError(validationErrors.join(' '));
+      return;
+    }
+
+    const totalValue = Math.round(unroundedTotal * 100) / 100;
+
+    setIsSubmitting(true);
+    try {
       const quoteData = {
         storeName,
         quoteLinkId,
@@ -120,7 +185,7 @@ export default function SupplierQuotePage() {
         supplierPhone: supplierPhone.trim(),
         deliveryDate: deliveryDate || null,
         paymentTerms: paymentTerms.trim().toUpperCase() || 'À VISTA',
-        minOrderValue: minOrderValue ? Number(minOrderValue) : 0,
+        minOrderValue: parsedMinOrder || 0,
         items: itemsSummary,
         totalValue,
         timestamp: new Date().toISOString(),
@@ -129,12 +194,23 @@ export default function SupplierQuotePage() {
 
       const result = await submitSupplierQuote(quoteData);
       if ((result && result.ok === false) || result?.error) {
-        setSubmitError('Não foi possível enviar sua cotação para o servidor. Verifique sua conexão e tente novamente.');
+        const detail = typeof result?.error === 'string'
+          ? result.error
+          : (result?.error?.message || '');
+        setSubmitError(
+          detail
+            ? `Não foi possível enviar sua cotação: ${detail}`
+            : 'Não foi possível enviar sua cotação para o servidor. Verifique sua conexão e tente novamente.'
+        );
         return;
       }
       setIsSubmitted(true);
-    } catch {
-      setSubmitError('Não foi possível enviar sua cotação para o servidor. Verifique sua conexão e tente novamente.');
+    } catch (err) {
+      setSubmitError(
+        err?.message
+          ? `Não foi possível enviar sua cotação: ${err.message}`
+          : 'Não foi possível enviar sua cotação para o servidor. Verifique sua conexão e tente novamente.'
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -254,9 +330,11 @@ export default function SupplierQuotePage() {
                 const suggestedQty = item.quantidade_ideal ? Math.max(Number(item.quantidade_ideal || 0) - Number(item.quantidade_atual || 0), 1) : 10;
                 const isNoStock = !!unavailable[item.id];
                 const mode = packModes[item.id] || 'unit';
-                const pSize = Number(packSizes[item.id]) || '';
-                const pPrice = Number(packPrices[item.id]) || '';
-                const calcUnit = (pSize && pPrice) ? (pPrice / pSize).toFixed(2) : null;
+                const pSize = Number(packSizes[item.id]);
+                const pPrice = parsePrice(packPrices[item.id]);
+                const calcUnit = (Number.isFinite(pSize) && pSize > 0 && pPrice !== null && pPrice > 0)
+                  ? formatBRL(pPrice / pSize)
+                  : null;
 
                 return (
                   <div key={item.id} style={{ background: isNoStock ? 'rgba(239,68,68,0.05)' : 'rgba(0,0,0,0.2)', padding: '1rem', borderRadius: '8px', border: isNoStock ? '1px solid rgba(239,68,68,0.3)' : '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
@@ -309,9 +387,9 @@ export default function SupplierQuotePage() {
                           <div style={{ flex: '1 1 200px' }}>
                             <label style={{ fontSize: '0.75rem', color: 'var(--status-green)', display: 'block', fontWeight: 700, marginBottom: '0.2rem' }}>Preço Unitário Individual (R$) *</label>
                             <input 
-                              type="number" 
-                              step="0.01" 
-                              placeholder="0.00" 
+                              type="text" 
+                              inputMode="decimal"
+                              placeholder="0,00" 
                               value={prices[item.id] || ''}
                               onChange={e => handlePriceChange(item.id, e.target.value)}
                               style={{ width: '100%', padding: '0.5rem', borderRadius: 'var(--radius-sm, 6px)', background: 'rgba(0,0,0,0.3)', border: '1px solid var(--border-color)', color: '#fff', fontWeight: 'bold' }}
@@ -324,6 +402,8 @@ export default function SupplierQuotePage() {
                               <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700, marginBottom: '0.2rem' }}>Qtd no Pacote/Caixa</label>
                               <input 
                                 type="number" 
+                                min="1"
+                                step="any"
                                 placeholder="Ex: 12" 
                                 value={packSizes[item.id] || ''}
                                 onChange={e => handlePackSizeChange(item.id, e.target.value)}
@@ -335,9 +415,9 @@ export default function SupplierQuotePage() {
                             <div style={{ flex: '1 1 150px' }}>
                               <label style={{ fontSize: '0.75rem', color: 'var(--status-green)', display: 'block', fontWeight: 700, marginBottom: '0.2rem' }}>Preço Total do Pacote (R$)</label>
                               <input 
-                                type="number" 
-                                step="0.01" 
-                                placeholder="Ex: 36.00" 
+                                type="text" 
+                                inputMode="decimal"
+                                placeholder="Ex: 36,00" 
                                 value={packPrices[item.id] || ''}
                                 onChange={e => handlePackPriceChange(item.id, e.target.value)}
                                 style={{ width: '100%', padding: '0.5rem', borderRadius: 'var(--radius-sm, 6px)', background: 'rgba(0,0,0,0.3)', border: '1px solid var(--border-color)', color: '#fff', fontWeight: 'bold' }}
@@ -347,7 +427,7 @@ export default function SupplierQuotePage() {
 
                             {calcUnit && (
                               <div style={{ background: 'rgba(16,185,129,0.15)', border: '1px solid var(--status-green)', padding: '0.5rem 0.75rem', borderRadius: '6px', color: 'var(--status-green)', fontSize: '0.8rem', fontWeight: 'bold', alignSelf: 'flex-end', marginBottom: '2px' }}>
-                                = R$ {calcUnit} / unidade
+                                = {calcUnit} / unidade
                               </div>
                             )}
                           </>
@@ -383,9 +463,9 @@ export default function SupplierQuotePage() {
                 🏷️ Valor Mínimo por Pedido (R$)
               </label>
               <input 
-                type="number" 
-                step="0.01" 
-                placeholder="EX: 1500.00 (Deixe 0 se não houver)" 
+                type="text" 
+                inputMode="decimal"
+                placeholder="EX: 1.500,00 (Deixe em branco se não houver)" 
                 value={minOrderValue}
                 onChange={e => setMinOrderValue(e.target.value)}
                 style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: 'var(--radius-sm, 6px)', background: 'rgba(0,0,0,0.3)', border: '1px solid var(--border-color)', color: '#fff', fontSize: '0.85rem' }}

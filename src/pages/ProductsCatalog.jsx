@@ -3,11 +3,13 @@ import Layout from '../components/Layout';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
 import { Search, PlusCircle, Edit, ShoppingCart, Camera, X } from 'lucide-react';
-import { correctSpellingAndUppercase, spellCheckProps } from '../lib/spellChecker';
+import { correctSpellingAndUppercase } from '../lib/spellChecker';
+import { smartSearch } from '../lib/formatters';
 
 export default function ProductsCatalog() {
   const { products, updateProduct, addProduct, addRecord, addProductsBulk } = useData();
   const { user } = useAuth();
+  const canManageCatalog = ['comprador', 'cotador', 'admin_filial'].includes(user?.role);
   
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedSetor, setSelectedSetor] = useState('Todos');
@@ -32,26 +34,25 @@ export default function ProductsCatalog() {
   // Extract unique sectors
   const setores = ['Todos', ...new Set(products.map(p => p.setor).filter(Boolean))];
 
-  const smartSearch = (text, search) => {
-    if (!search) return true;
-    if (!text) return false;
-    if (!search.includes('%')) return text.toLowerCase().includes(search.toLowerCase());
-    try {
-      const escapeRegExp = (str) => str.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-      const regexPattern = search.toLowerCase().split('%').map(escapeRegExp).join('.*');
-      return new RegExp(regexPattern, 'i').test(text);
-    } catch {
-      return text.toLowerCase().includes(search.toLowerCase().replace(/%/g, ''));
-    }
-  };
-
   const filteredProducts = products.filter(p => {
     const matchName = smartSearch(p.nome, searchTerm);
     const matchSetor = selectedSetor === 'Todos' || p.setor === selectedSetor;
     return matchName && matchSetor;
   });
 
+  const closeProductModal = () => {
+    setEditingProduct(null);
+    setIsAddingProduct(false);
+    setIsBulkMode(false);
+    setBulkText('');
+    setProdNome('');
+    setProdSetor('');
+    setProdError('');
+  };
+
   const handleEditClick = (prod) => {
+    if (!canManageCatalog) return;
+    setProdError('');
     setProdNome(prod.nome);
     setProdSetor(prod.setor);
     setEditingProduct(prod.id);
@@ -59,13 +60,20 @@ export default function ProductsCatalog() {
 
   const handleSaveEdit = (e) => {
     e.preventDefault();
-    if (!prodNome || !prodSetor) return;
-    updateProduct(editingProduct, correctSpellingAndUppercase(prodNome), correctSpellingAndUppercase(prodSetor));
-    setEditingProduct(null);
+    if (!canManageCatalog) return;
+    const nomeTrim = prodNome.trim();
+    const setorTrim = prodSetor.trim();
+    if (!nomeTrim || !setorTrim) {
+      setProdError('Preencha o nome do produto e o setor.');
+      return;
+    }
+    updateProduct(editingProduct, correctSpellingAndUppercase(nomeTrim), correctSpellingAndUppercase(setorTrim));
+    closeProductModal();
   };
 
   const handleCreateProduct = async (e) => {
     e.preventDefault();
+    if (!canManageCatalog) return;
     setProdError('');
 
     if (isBulkMode) {
@@ -73,35 +81,48 @@ export default function ProductsCatalog() {
         setProdError('Você precisa adicionar pelo menos um produto na lista.');
         return;
       }
-      const lines = bulkText.split('\n').map(l => correctSpellingAndUppercase(l));
-      const count = await addProductsBulk(lines, correctSpellingAndUppercase(prodSetor || 'Geral'));
-      alert(`${count} produto(s) cadastrado(s) com sucesso em MAIÚSCULAS!`);
-      
-      setIsAddingProduct(false);
-      setIsBulkMode(false);
-      setBulkText('');
-      setProdNome('');
-      setProdSetor('');
+      const lines = bulkText.split('\n').map(l => correctSpellingAndUppercase(l)).filter(Boolean);
+      if (lines.length === 0) {
+        setProdError('Nenhum produto válido encontrado na lista.');
+        return;
+      }
+      try {
+        const count = await addProductsBulk(lines, correctSpellingAndUppercase(prodSetor.trim() || 'Geral'));
+        if (!count) {
+          setProdError('Nenhum produto novo foi cadastrado (itens já existentes ou inválidos).');
+          return;
+        }
+        alert(`${count} produto(s) cadastrado(s) com sucesso em MAIÚSCULAS!`);
+        closeProductModal();
+      } catch (err) {
+        setProdError(err?.message || 'Erro ao cadastrar produtos em lote.');
+      }
       return;
     }
 
-    if (!prodNome || !prodSetor) return;
+    const nomeTrim = prodNome.trim();
+    const setorTrim = prodSetor.trim();
+    if (!nomeTrim || !setorTrim) {
+      setProdError('Preencha o nome do produto e o setor.');
+      return;
+    }
     try {
-      await addProduct(correctSpellingAndUppercase(prodNome), correctSpellingAndUppercase(prodSetor));
-      setIsAddingProduct(false);
-      setProdNome('');
-      setProdSetor('');
+      await addProduct(correctSpellingAndUppercase(nomeTrim), correctSpellingAndUppercase(setorTrim));
+      closeProductModal();
     } catch (err) {
-      setProdError(err.message);
+      setProdError(err?.message || 'Erro ao cadastrar produto.');
     }
   };
 
   const handleFileChange = (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
     if (file) {
       const reader = new FileReader();
       reader.onloadend = () => {
-        setFotoPreview(reader.result);
+        if (reader.result) setFotoPreview(reader.result);
+      };
+      reader.onerror = () => {
+        if (fileInputRef.current) fileInputRef.current.value = '';
       };
       reader.readAsDataURL(file);
     }
@@ -113,8 +134,8 @@ export default function ProductsCatalog() {
 
     addRecord({
       produto_nome: shortageProduct.nome,
-      vendedor_nome: user.nome,
-      vendedor_id: user.uid,
+      vendedor_nome: user?.nome || user?.username || 'Usuário',
+      vendedor_id: user?.uid || 'u_desconhecido',
       setor: shortageProduct.setor,
       quantidade_atual: qtdAtual ? Number(qtdAtual) : 0,
       quantidade_ideal: null,
@@ -125,18 +146,21 @@ export default function ProductsCatalog() {
     setShortageProduct(null);
     setQtdAtual('');
     setFotoPreview(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   return (
     <Layout>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem', flexWrap: 'wrap', gap: '1rem' }}>
         <h2>Catálogo de Produtos</h2>
-        <button 
-          onClick={() => { setProdNome(''); setProdSetor(''); setIsAddingProduct(true); }}
-          style={{ background: 'var(--accent-blue)', color: 'var(--text-primary)', border: 'none', padding: '0.75rem 1.5rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
-        >
-          <PlusCircle size={20} /> Novo Produto
-        </button>
+        {canManageCatalog && (
+          <button 
+            onClick={() => { setProdError(''); setProdNome(''); setProdSetor(''); setIsAddingProduct(true); }}
+            style={{ background: 'var(--accent-blue)', color: 'var(--text-primary)', border: 'none', padding: '0.75rem 1.5rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+          >
+            <PlusCircle size={20} /> Novo Produto
+          </button>
+        )}
       </div>
 
       <div className="glass-panel" style={{ padding: '1.5rem', marginBottom: '2rem' }}>
@@ -183,12 +207,14 @@ export default function ProductsCatalog() {
                   <td style={{ padding: '1rem 1.5rem', color: 'var(--text-secondary)' }}>{prod.setor}</td>
                   <td style={{ padding: '1rem 1.5rem', textAlign: 'right' }}>
                     <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
-                      <button 
-                         onClick={() => handleEditClick(prod)}
-                         style={{ background: 'rgba(255,255,255,0.1)', color: 'var(--text-primary)', border: '1px solid transparent', padding: '0.5rem 1rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
-                      >
-                         <Edit size={16} /> Editar
-                      </button>
+                      {canManageCatalog && (
+                        <button 
+                           onClick={() => handleEditClick(prod)}
+                           style={{ background: 'rgba(255,255,255,0.1)', color: 'var(--text-primary)', border: '1px solid transparent', padding: '0.5rem 1rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+                        >
+                           <Edit size={16} /> Editar
+                        </button>
+                      )}
                       <button 
                          onClick={() => setShortageProduct(prod)}
                          style={{ background: 'rgba(16, 185, 129, 0.2)', color: 'var(--status-green)', border: '1px solid var(--status-green)', padding: '0.5rem 1rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 'bold' }}
@@ -205,11 +231,11 @@ export default function ProductsCatalog() {
       </div>
 
       {/* Editor & Creator Modal */}
-      {(editingProduct || isAddingProduct) && (
+      {canManageCatalog && (editingProduct || isAddingProduct) && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
           <div className="glass-panel" style={{ width: '100%', maxWidth: '400px', padding: '2rem', background: 'var(--bg-secondary)', position: 'relative' }}>
             <button 
-              onClick={() => { setEditingProduct(null); setIsAddingProduct(false); setIsBulkMode(false); setBulkText(''); }}
+              onClick={closeProductModal}
               style={{ position: 'absolute', top: '15px', right: '15px', background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
             >
               <X size={20} />
@@ -261,7 +287,7 @@ export default function ProductsCatalog() {
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100, background: 'rgba(0,0,0,0.85)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
           <div className="glass-panel" style={{ width: '100%', maxWidth: '400px', padding: '2rem', background: 'var(--bg-secondary)', position: 'relative', borderTop: '4px solid var(--status-yellow)' }}>
             <button 
-              onClick={() => { setShortageProduct(null); setFotoPreview(null); }}
+              onClick={() => { setShortageProduct(null); setFotoPreview(null); setQtdAtual(''); if (fileInputRef.current) fileInputRef.current.value = ''; }}
               style={{ position: 'absolute', top: '15px', right: '15px', background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
             >
               <X size={20} />
@@ -285,7 +311,7 @@ export default function ProductsCatalog() {
                 ) : (
                   <div style={{ position: 'relative', display: 'inline-block' }}>
                     <img src={fotoPreview} alt="Preview" style={{ width: '80px', height: '80px', objectFit: 'cover', borderRadius: 'var(--radius-sm)', border: '2px solid var(--accent-blue)' }} />
-                    <button type="button" onClick={() => setFotoPreview(null)} style={{ position: 'absolute', top: '-8px', right: '-8px', background: 'var(--status-red)', color: 'var(--text-primary)', border: 'none', borderRadius: '50%', width: '24px', height: '24px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <button type="button" onClick={() => { setFotoPreview(null); if (fileInputRef.current) fileInputRef.current.value = ''; }} style={{ position: 'absolute', top: '-8px', right: '-8px', background: 'var(--status-red)', color: 'var(--text-primary)', border: 'none', borderRadius: '50%', width: '24px', height: '24px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                       <X size={14} />
                     </button>
                   </div>

@@ -2,14 +2,15 @@ import React, { useState, useRef } from 'react';
 import Layout from '../components/Layout';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { PlusCircle, Search, AlertTriangle, PackageCheck, Package, Clock, Camera, X, Trash2, MessageCircle, FileCode } from 'lucide-react';
+import { PlusCircle, AlertTriangle, PackageCheck, Clock, Camera, X, Trash2, FileCode } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import DanfeModal from '../components/DanfeModal';
+import { smartSearch, normStr } from '../lib/formatters';
 
 export default function SellerPanel() {
   const { user } = useAuth();
-  const { products, records, addRecord, updateRecordStatus, markAsArrived, deleteRecord, isItemRemovedFromShortage } = useData();
+  const { products, records, addRecord, markAsArrived, deleteRecord, isItemRemovedFromShortage } = useData();
   
   const [produtoName, setProdutoName] = useState('');
   const [qtdAtual, setQtdAtual] = useState('');
@@ -17,39 +18,35 @@ export default function SellerPanel() {
   const [chegou, setChegou] = useState(false);
   const [clienteEsperando, setClienteEsperando] = useState(false);
   const [fotoPreview, setFotoPreview] = useState(null);
+  const [toastMsg, setToastMsg] = useState('');
   
   const fileInputRef = useRef(null);
+  const toastTimerRef = useRef(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [activeTab, setActiveTab] = useState('matriz'); // 'matriz' | 'filial'
   const [showDanfeModal, setShowDanfeModal] = useState(false);
 
-  const smartSearch = (text, search) => {
-    if (!search) return true;
-    if (!text) return false;
-    if (!search.includes('%')) return text.toLowerCase().includes(search.toLowerCase());
-    try {
-      const escapeRegExp = (str) => str.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-      const regexPattern = search.toLowerCase().split('%').map(escapeRegExp).join('.*');
-      return new RegExp(regexPattern, 'i').test(text);
-    } catch {
-      return text.toLowerCase().includes(search.toLowerCase().replace(/%/g, ''));
-    }
-  };
-
   // Filter products for suggestions (simulating autocomplete)
-  const suggestions = produtoName.length > 1 
-    ? products.filter(p => smartSearch(p.nome, produtoName))
+  const trimmedProduto = produtoName.trim();
+  const suggestions = trimmedProduto.length > 1
+    ? products.filter(p => smartSearch(p.nome, trimmedProduto))
     : [];
+
+  const showToast = (msg) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMsg(''), 4500);
+  };
 
   const handleAdd = (e) => {
     e.preventDefault();
-    if (!produtoName) return;
+    const cleanedName = produtoName.trim();
+    if (!cleanedName) return;
 
     // Try to find if product exists to get sector, else use generic
-    const prod = products.find(p => p.nome.toLowerCase() === produtoName.toLowerCase());
+    const prod = products.find(p => normStr(p.nome) === normStr(cleanedName));
     
     addRecord({
-      produto_nome: produtoName.trim(),
+      produto_nome: cleanedName,
       vendedor_nome: user?.nome || 'Vendedor Matriz',
       vendedor_id: user?.uid || 'u_vendedor_matriz',
       setor: prod ? prod.setor : user?.setor || 'Balcão', // Fallback to user sector
@@ -61,6 +58,12 @@ export default function SellerPanel() {
       foto: fotoPreview
     });
 
+    showToast(
+      chegou
+        ? `✅ "${cleanedName}" registrado como já chegado e enviado direto para o Histórico.`
+        : `✅ Falta de "${cleanedName}" registrada com sucesso!`
+    );
+
     // Reset form
     setProdutoName('');
     setQtdAtual('');
@@ -68,14 +71,19 @@ export default function SellerPanel() {
     setChegou(false);
     setClienteEsperando(false);
     setFotoPreview(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleFileChange = (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
     if (file) {
       const reader = new FileReader();
       reader.onloadend = () => {
-        setFotoPreview(reader.result);
+        if (reader.result) setFotoPreview(reader.result);
+      };
+      reader.onerror = () => {
+        showToast('⚠️ Não foi possível ler a imagem selecionada.');
+        if (fileInputRef.current) fileInputRef.current.value = '';
       };
       reader.readAsDataURL(file);
     }
@@ -99,17 +107,16 @@ export default function SellerPanel() {
 
   // Matriz & Filial records
   const myRecords = records.filter(r => !isItemRemovedFromShortage(r) && smartSearch(r.produto_nome, searchTerm));
-  const comprouCount = myRecords.filter(r => r.status_compra === 'Comprou').length;
-
-  const handleClearComprou = () => {
-    if (window.confirm(`Deseja dar baixa e confirmar a chegada na loja de todos os ${comprouCount} produto(s) marcados como "Comprou"?`)) {
-      myRecords.filter(r => r.status_compra === 'Comprou').forEach(r => markAsArrived(r.id));
-    }
-  };
 
   return (
     <Layout>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '2rem' }}>
+
+        {toastMsg && (
+          <div className="bg-green-soft" style={{ padding: '0.9rem 1.25rem', borderRadius: 'var(--radius-sm)', fontWeight: 'bold', border: '1px solid var(--status-green)' }}>
+            {toastMsg}
+          </div>
+        )}
         
         {/* Registration Form */}
         <div className="glass-panel" style={{ padding: '2rem' }}>
@@ -139,7 +146,7 @@ export default function SellerPanel() {
                 required 
               />
               {/* Fake Autocomplete Dropdown */}
-              {suggestions.length > 0 && produtoName !== suggestions[0].nome && (
+              {suggestions.length > 0 && !(suggestions.length === 1 && normStr(trimmedProduto) === normStr(suggestions[0].nome)) && (
                 <div style={{ 
                   position: 'absolute', top: '100%', left: 0, right: 0, background: 'var(--bg-secondary)',
                   border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', zIndex: 10,
@@ -243,7 +250,10 @@ export default function SellerPanel() {
                     <img src={fotoPreview} alt="Preview" style={{ width: '80px', height: '80px', objectFit: 'cover', borderRadius: 'var(--radius-sm)', border: '2px solid var(--accent-blue)' }} />
                     <button 
                       type="button" 
-                      onClick={() => setFotoPreview(null)}
+                      onClick={() => {
+                        setFotoPreview(null);
+                        if (fileInputRef.current) fileInputRef.current.value = '';
+                      }}
                       style={{ position: 'absolute', top: '-8px', right: '-8px', background: 'var(--status-red)', color: 'var(--text-primary)', border: 'none', borderRadius: '50%', width: '24px', height: '24px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                     >
                       <X size={14} />

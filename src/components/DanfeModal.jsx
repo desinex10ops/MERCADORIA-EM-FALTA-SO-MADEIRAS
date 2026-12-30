@@ -4,87 +4,173 @@ import { useAuth } from '../context/AuthContext';
 import { parseNFeXml } from '../lib/danfeParser';
 import { FileCode, KeyRound, Upload, CheckCircle2, X, ShieldCheck, Sparkles, Camera, QrCode, RefreshCw, ZapOff } from 'lucide-react';
 
+const brlFormatter = new Intl.NumberFormat('pt-BR', {
+  style: 'currency',
+  currency: 'BRL'
+});
+
+const formatCurrency = (value) => brlFormatter.format(Number.isFinite(Number(value)) ? Number(value) : 0);
+
+const normStr = (s) =>
+  (s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s]/g, '');
+
 // ─── QR SCANNER COMPONENT ───────────────────────────────────────────────────
 function QRScanner({ onResult, onError }) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
   const animRef = useRef(null);
+  const mountedRef = useRef(false);
+  const activeRef = useRef(false);
+  const jsQRRef = useRef(null);
+  const onResultRef = useRef(onResult);
+  const onErrorRef = useRef(onError);
   const [scanning, setScanning] = useState(false);
   const [status, setStatus] = useState('Iniciando câmera...');
 
+  useEffect(() => {
+    onResultRef.current = onResult;
+  }, [onResult]);
+
+  useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
+
   const stopCamera = useCallback(() => {
-    if (animRef.current) cancelAnimationFrame(animRef.current);
+    activeRef.current = false;
+    if (animRef.current) {
+      cancelAnimationFrame(animRef.current);
+      animRef.current = null;
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(t => t.stop());
       streamRef.current = null;
     }
-    setScanning(false);
+    if (mountedRef.current) {
+      setScanning(false);
+    }
   }, []);
 
   const tick = useCallback(async () => {
+    if (!mountedRef.current || !activeRef.current) return;
+
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas || video.readyState !== video.HAVE_ENOUGH_DATA) {
-      animRef.current = requestAnimationFrame(tick);
+      if (mountedRef.current && activeRef.current) {
+        animRef.current = requestAnimationFrame(tick);
+      }
       return;
     }
 
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
     const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      if (mountedRef.current && activeRef.current) {
+        animRef.current = requestAnimationFrame(tick);
+      }
+      return;
+    }
+
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
 
     try {
-      const jsQR = (await import('jsqr')).default;
+      if (!jsQRRef.current) {
+        const mod = await import('jsqr');
+        if (!mountedRef.current || !activeRef.current) return;
+        jsQRRef.current = mod.default;
+      }
+
+      const jsQR = jsQRRef.current;
       const code = jsQR(imageData.data, imageData.width, imageData.height, {
         inversionAttempts: 'dontInvert',
       });
 
+      if (!mountedRef.current || !activeRef.current) return;
+
       if (code && code.data) {
         // Extract 44-digit chave from QR code URL or raw string
-        const raw = code.data;
-        const chaveMatch = raw.match(/\d{44}/);
+        const chaveMatch = String(code.data).match(/\d{44}/);
         if (chaveMatch) {
           stopCamera();
-          onResult(chaveMatch[0]);
+          onResultRef.current?.(chaveMatch[0]);
           return;
         }
       }
-    } catch (e) {
+    } catch (_) {
       // continue scanning
     }
 
-    animRef.current = requestAnimationFrame(tick);
-  }, [onResult, stopCamera]);
+    if (mountedRef.current && activeRef.current) {
+      animRef.current = requestAnimationFrame(tick);
+    }
+  }, [stopCamera]);
 
   useEffect(() => {
-    let mounted = true;
+    mountedRef.current = true;
+    activeRef.current = true;
     setStatus('Solicitando acesso à câmera...');
 
-    navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
-    }).then(stream => {
-      if (!mounted) { stream.getTracks().forEach(t => t.stop()); return; }
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play().then(() => {
-          setScanning(true);
-          setStatus('Aponte a câmera para o QR Code do DANFE...');
-          animRef.current = requestAnimationFrame(tick);
-        });
+    const reportUnavailable = () => {
+      if (mountedRef.current) {
+        onErrorRef.current?.('Câmera não disponível ou permissão negada. Use a Chave de 44 dígitos ou o arquivo XML.');
       }
-    }).catch(err => {
-      onError('Câmera não disponível ou permissão negada. Use a Chave de 44 dígitos ou o arquivo XML.');
-    });
+    };
+
+    try {
+      if (!navigator?.mediaDevices?.getUserMedia) {
+        reportUnavailable();
+        return () => {
+          mountedRef.current = false;
+          stopCamera();
+        };
+      }
+
+      navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
+      }).then(stream => {
+        if (!mountedRef.current || !activeRef.current) {
+          stream.getTracks().forEach(t => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        const video = videoRef.current;
+        if (!video) {
+          stream.getTracks().forEach(t => t.stop());
+          streamRef.current = null;
+          return;
+        }
+        video.srcObject = stream;
+        video.play()
+          .then(() => {
+            if (!mountedRef.current || !activeRef.current) return;
+            setScanning(true);
+            setStatus('Aponte a câmera para o QR Code do DANFE...');
+            animRef.current = requestAnimationFrame(tick);
+          })
+          .catch(() => {
+            stopCamera();
+            reportUnavailable();
+          });
+      }).catch(() => {
+        reportUnavailable();
+      });
+    } catch (_) {
+      reportUnavailable();
+    }
 
     return () => {
-      mounted = false;
+      mountedRef.current = false;
       stopCamera();
     };
-  }, [tick, stopCamera, onError]);
+  }, [tick, stopCamera]);
 
   return (
     <div style={{ display: 'grid', gap: '1rem' }}>
@@ -157,19 +243,58 @@ export default function DanfeModal({ isOpen, onClose }) {
   const [successMsg, setSuccessMsg] = useState('');
 
   const fileInputRef = useRef(null);
+  const timersRef = useRef(new Set());
+  const mountedRef = useRef(true);
+
+  const clearAllTimers = useCallback(() => {
+    timersRef.current.forEach(id => clearTimeout(id));
+    timersRef.current.clear();
+  }, []);
+
+  const scheduleTimeout = useCallback((fn, delay) => {
+    const id = setTimeout(() => {
+      timersRef.current.delete(id);
+      if (mountedRef.current) fn();
+    }, delay);
+    timersRef.current.add(id);
+    return id;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearAllTimers();
+    };
+  }, [clearAllTimers]);
+
+  // Reset modal state when closed
+  useEffect(() => {
+    if (!isOpen) {
+      clearAllTimers();
+      setInputMode('camera');
+      setChaveInput('');
+      setParsedInvoice(null);
+      setSelectedMatches({});
+      setErrorMsg('');
+      setIsLoading(false);
+      setSuccessMsg('');
+    }
+  }, [isOpen, clearAllTimers]);
 
   if (!isOpen) return null;
 
   // ── XML Reader ──────────────────────────────────────────────────────────
   const handleFileUpload = (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setErrorMsg('');
     setIsLoading(true);
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
-        const result = parseNFeXml(evt.target.result);
+        const result = parseNFeXml(evt.target?.result);
         if (result.success && result.items.length > 0) {
           processInvoice(result);
         } else if (result.success) {
@@ -177,99 +302,23 @@ export default function DanfeModal({ isOpen, onClose }) {
         } else {
           setErrorMsg(result.message || 'Erro ao processar o arquivo XML.');
         }
-      } catch (err) {
+      } catch (_) {
         setErrorMsg('Falha ao ler o arquivo XML da Nota Fiscal.');
       } finally {
+        if (mountedRef.current) setIsLoading(false);
+      }
+    };
+    reader.onerror = () => {
+      if (mountedRef.current) {
+        setErrorMsg('Erro ao ler o arquivo selecionado. Tente novamente.');
         setIsLoading(false);
       }
     };
     reader.readAsText(file, 'UTF-8');
   };
 
-  // ── Chave de Acesso (44 dígitos) — parse estrutural offline ─────────────
-  const handleChaveSubmit = async (e) => {
-    e?.preventDefault();
-    const clean = (chaveInput || '').replace(/\D/g, '');
-    if (clean.length !== 44) {
-      setErrorMsg('A Chave de Acesso deve ter exatamente 44 dígitos.');
-      return;
-    }
-    setErrorMsg('');
-    setIsLoading(true);
-
-    try {
-      // Try meudanfe API v2 (free tier — no auth required for GET xml by key)
-      let parsed = null;
-
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
-
-      try {
-        // Step 1: register key
-        await fetch(`https://api.meudanfe.com.br/v2/fd/add/${clean}`, {
-          method: 'PUT', signal: controller.signal
-        }).catch(() => {});
-
-        // Step 2: fetch XML
-        const res = await fetch(`https://api.meudanfe.com.br/v2/fd/get/xml/${clean}`, {
-          signal: controller.signal
-        });
-        clearTimeout(timeout);
-
-        if (res.ok) {
-          const txt = await res.text();
-          if (txt && txt.includes('<nNF>')) {
-            parsed = parseNFeXml(txt);
-          }
-        }
-      } catch (_) {
-        clearTimeout(timeout);
-      }
-
-      if (parsed && parsed.success && parsed.items.length > 0) {
-        processInvoice(parsed);
-      } else {
-        // Offline: parse structural data from the 44-digit key
-        processInvoice(buildOfflineInvoice(clean));
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // QR Scan result → set chave and submit
-  const handleQRResult = (chave) => {
-    setChaveInput(chave);
-    setInputMode('chave');
-    // auto-submit
-    setTimeout(async () => {
-      const clean = chave.replace(/\D/g, '');
-      if (clean.length !== 44) return;
-      setErrorMsg('');
-      setIsLoading(true);
-      try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 8000);
-        let parsed = null;
-        try {
-          await fetch(`https://api.meudanfe.com.br/v2/fd/add/${clean}`, { method: 'PUT', signal: controller.signal }).catch(() => {});
-          const res = await fetch(`https://api.meudanfe.com.br/v2/fd/get/xml/${clean}`, { signal: controller.signal });
-          clearTimeout(timeout);
-          if (res.ok) {
-            const txt = await res.text();
-            if (txt && txt.includes('<nNF>')) parsed = parseNFeXml(txt);
-          }
-        } catch (_) { clearTimeout(timeout); }
-        processInvoice(parsed && parsed.success && parsed.items.length > 0 ? parsed : buildOfflineInvoice(clean));
-      } finally {
-        setIsLoading(false);
-      }
-    }, 300);
-  };
-
   // Build offline invoice from key structure
   const buildOfflineInvoice = (clean) => {
-    const uf = clean.substring(0, 2);
     const cnpj = clean.substring(6, 20);
     const nfNum = parseInt(clean.substring(25, 34), 10).toString();
     const cnpjFmt = cnpj.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5');
@@ -287,12 +336,74 @@ export default function DanfeModal({ isOpen, onClose }) {
     };
   };
 
-  // ── Process Invoice → match with missing records ─────────────────────────
-  const normStr = (s) => (s || '').toLowerCase().trim().replace(/[^a-z0-9\s]/g, '');
+  // Shared API lookup by 44-digit chave
+  const lookupInvoiceByChave = async (rawChave) => {
+    const clean = (rawChave || '').replace(/\D/g, '');
+    if (clean.length !== 44) {
+      setErrorMsg('A Chave de Acesso deve ter exatamente 44 dígitos.');
+      return;
+    }
+    setErrorMsg('');
+    setIsLoading(true);
 
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    let parsed = null;
+
+    try {
+      // Step 1: register key
+      await fetch(`https://api.meudanfe.com.br/v2/fd/add/${clean}`, {
+        method: 'PUT',
+        signal: controller.signal
+      }).catch(() => {});
+
+      // Step 2: fetch XML
+      const res = await fetch(`https://api.meudanfe.com.br/v2/fd/get/xml/${clean}`, {
+        signal: controller.signal
+      });
+
+      if (res.ok) {
+        const txt = await res.text();
+        if (txt && txt.trim()) {
+          const candidate = parseNFeXml(txt);
+          if (candidate.success && candidate.items.length > 0) {
+            parsed = candidate;
+          }
+        }
+      }
+    } catch (_) {
+      // Fallback to offline structural invoice below
+    } finally {
+      clearTimeout(timeout);
+      if (mountedRef.current) {
+        setIsLoading(false);
+      }
+    }
+
+    if (!mountedRef.current) return;
+    processInvoice(parsed || buildOfflineInvoice(clean));
+  };
+
+  // ── Chave de Acesso (44 dígitos) ─────────────────────────────────────────
+  const handleChaveSubmit = async (e) => {
+    e?.preventDefault();
+    await lookupInvoiceByChave(chaveInput);
+  };
+
+  // QR Scan result → set chave and submit
+  const handleQRResult = (chave) => {
+    setChaveInput(chave);
+    setInputMode('chave');
+    scheduleTimeout(() => {
+      lookupInvoiceByChave(chave);
+    }, 300);
+  };
+
+  // ── Process Invoice → match with missing records ─────────────────────────
   const processInvoice = (invoice) => {
     setParsedInvoice(invoice);
     const missingRecords = records.filter(r => !r.chegou);
+    const usedRecordIds = new Set();
     const initialMatches = {};
 
     (invoice.items || []).forEach((item, idx) => {
@@ -300,38 +411,48 @@ export default function DanfeModal({ isOpen, onClose }) {
       let bestMatch = null;
       let bestScore = 0;
 
-      missingRecords.forEach(r => {
-        const normRec = normStr(r.produto_nome);
+      if (normItem) {
+        missingRecords.forEach(r => {
+          if (usedRecordIds.has(r.id)) return;
+          const normRec = normStr(r.produto_nome);
+          if (!normRec) return;
 
-        // Exact match
-        if (normItem === normRec) {
-          bestMatch = r;
-          bestScore = 100;
-          return;
-        }
-
-        // Substring match
-        if (normItem.includes(normRec) || normRec.includes(normItem)) {
-          const score = 80;
-          if (score > bestScore) {
-            bestScore = score;
+          // Exact match
+          if (normItem === normRec) {
             bestMatch = r;
+            bestScore = 100;
+            return;
           }
-        }
 
-        // Word overlap match
-        const itemWords = normItem.split(/\s+/).filter(w => w.length > 2);
-        const recWords = normRec.split(/\s+/).filter(w => w.length > 2);
-
-        const matchingWords = itemWords.filter(w => recWords.includes(w));
-        if (matchingWords.length >= 2 || (matchingWords.length === 1 && itemWords.length <= 2 && recWords.length <= 2)) {
-          const overlapScore = (matchingWords.length / Math.max(itemWords.length, recWords.length)) * 70;
-          if (overlapScore > 40 && overlapScore > bestScore) {
-            bestScore = overlapScore;
-            bestMatch = r;
+          // Substring match
+          if (normItem.includes(normRec) || normRec.includes(normItem)) {
+            const score = 80;
+            if (score > bestScore) {
+              bestScore = score;
+              bestMatch = r;
+            }
           }
-        }
-      });
+
+          // Word overlap match
+          const itemWords = normItem.split(/\s+/).filter(w => w.length > 2);
+          const recWords = normRec.split(/\s+/).filter(w => w.length > 2);
+
+          if (itemWords.length > 0 && recWords.length > 0) {
+            const matchingWords = itemWords.filter(w => recWords.includes(w));
+            if (matchingWords.length >= 2 || (matchingWords.length === 1 && itemWords.length <= 2 && recWords.length <= 2)) {
+              const overlapScore = (matchingWords.length / Math.max(itemWords.length, recWords.length)) * 70;
+              if (overlapScore > 40 && overlapScore > bestScore) {
+                bestScore = overlapScore;
+                bestMatch = r;
+              }
+            }
+          }
+        });
+      }
+
+      if (bestMatch) {
+        usedRecordIds.add(bestMatch.id);
+      }
 
       initialMatches[idx] = {
         selected: true, // By default, select all DANFE items so they get processed
@@ -370,29 +491,19 @@ export default function DanfeModal({ isOpen, onClose }) {
     let baixasCount = 0;
 
     try {
-      const processedRecordIds = new Set();
-
       for (const [idx, item] of (parsedInvoice.items || []).entries()) {
         const m = selectedMatches[idx];
         if (!m?.selected) continue;
 
-        let targetRecord = m.matchedRecord;
-
-        // If no explicit match selected, try finding an un-arrived missing record by name overlap
-        if (!targetRecord) {
-          const normItem = normStr(item.produto_nome);
-          targetRecord = records.find(r => {
-            if (r.chegou || processedRecordIds.has(r.id)) return false;
-            const normRec = normStr(r.produto_nome);
-            return normRec.includes(normItem) || normItem.includes(normRec) ||
-              normItem.split(/\s+/).some(w => w.length > 3 && normRec.includes(w));
-          });
-        }
-
+        // Honor explicit user selection from dropdown (no loose fallback matching)
+        const targetRecord = m.matchedRecord || null;
         let targetRecordId = targetRecord?.id;
 
-        if (!targetRecordId) {
-          // If still no missing record matched, create a new record directly as arrived
+        if (targetRecordId) {
+          // 1. Mark existing missing record as arrived (chegou: true)
+          await markAsArrived(targetRecordId);
+        } else {
+          // No missing record selected: create a new record directly as arrived
           const newRec = await addRecord({
             produto_nome: item.produto_nome,
             vendedor_nome: user?.nome || 'Sistema (DANFE)',
@@ -409,35 +520,36 @@ export default function DanfeModal({ isOpen, onClose }) {
         }
 
         if (targetRecordId) {
-          processedRecordIds.add(targetRecordId);
-
-          // 1. Mark as arrived (chegou: true)
-          await markAsArrived(targetRecordId);
-
-          // 2. Register purchase entry linked to targetRecordId
-          addPurchase(
+          // 2. Register purchase entry linked to targetRecordId without duplicate status updates
+          await addPurchase(
             targetRecordId,
             parsedInvoice.fornecedor,
             item.valor_unitario,
             item.quantidade,
-            item.produto_nome
+            item.produto_nome,
+            { skipStatusUpdate: true }
           );
 
           baixasCount++;
         }
       }
 
+      if (!mountedRef.current) return;
       setSuccessMsg(`🎉 Baixa automática concluída! ${baixasCount} produto(s) baixado(s) da lista de falta e registrado(s) no Histórico (NF Nº ${parsedInvoice.numeroNota}).`);
-      setTimeout(() => {
+      scheduleTimeout(() => {
         setSuccessMsg('');
         setParsedInvoice(null);
         onClose();
       }, 3000);
     } catch (err) {
       console.error('Erro ao dar baixa no DANFE:', err);
-      setErrorMsg('Ocorreu um erro ao processar a baixa da nota fiscal.');
+      if (mountedRef.current) {
+        setErrorMsg('Ocorreu um erro ao processar a baixa da nota fiscal.');
+      }
     } finally {
-      setIsLoading(false);
+      if (mountedRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -586,7 +698,7 @@ export default function DanfeModal({ isOpen, onClose }) {
                 <div style={{ textAlign: 'right' }}>
                   <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Valor Total NF</div>
                   <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--status-green)' }}>
-                    R$ {parsedInvoice.valorTotalNota.toFixed(2)}
+                    {formatCurrency(parsedInvoice.valorTotalNota)}
                   </div>
                 </div>
               )}
@@ -635,8 +747,8 @@ export default function DanfeModal({ isOpen, onClose }) {
                               <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: 'normal' }}>Cód: {it.codigo_produto}</div>
                             </td>
                             <td style={{ padding: '0.6rem', textAlign: 'center', fontWeight: 'bold' }}>{it.quantidade} {it.unidade}</td>
-                            <td style={{ padding: '0.6rem', textAlign: 'right' }}>R$ {(it.valor_unitario || 0).toFixed(2)}</td>
-                            <td style={{ padding: '0.6rem', textAlign: 'right', fontWeight: 'bold', color: 'var(--status-green)' }}>R$ {(it.valor_total || 0).toFixed(2)}</td>
+                            <td style={{ padding: '0.6rem', textAlign: 'right' }}>{formatCurrency(it.valor_unitario)}</td>
+                            <td style={{ padding: '0.6rem', textAlign: 'right', fontWeight: 'bold', color: 'var(--status-green)' }}>{formatCurrency(it.valor_total)}</td>
                             <td style={{ padding: '0.6rem', textAlign: 'center' }}>
                               <select
                                 value={m.matchedRecord?.id || ''}

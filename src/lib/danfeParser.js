@@ -1,64 +1,150 @@
 import { correctSpellingAndUppercase } from './spellChecker';
 
 /**
+ * Parses numeric values from NF-e XML or user input, supporting Brazilian
+ * decimal commas (e.g. "1.234,56", "12,50") and standard dot decimals.
+ * @param {string|number|null|undefined} str - Raw numeric string.
+ * @param {number} [fallback=0] - Value returned when parsing fails.
+ * @returns {number}
+ */
+export function parseXmlNumber(str, fallback = 0) {
+  if (str === null || str === undefined) return fallback;
+  if (typeof str === 'number') return Number.isFinite(str) ? str : fallback;
+
+  const trimmed = String(str).trim();
+  if (!trimmed) return fallback;
+
+  const hasComma = trimmed.includes(',');
+  const hasDot = trimmed.includes('.');
+  let normalized = trimmed;
+
+  if (hasComma && hasDot) {
+    // Whichever separator appears last is the decimal separator.
+    if (trimmed.lastIndexOf(',') > trimmed.lastIndexOf('.')) {
+      normalized = trimmed.replace(/\./g, '').replace(',', '.');
+    } else {
+      normalized = trimmed.replace(/,/g, '');
+    }
+  } else if (hasComma) {
+    normalized = trimmed.replace(',', '.');
+  }
+
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+/**
+ * Namespace-agnostic helpers for NF-e XML elements (handles <nfe:tag> and <tag>).
+ */
+function findFirst(root, tagName) {
+  if (!root || typeof root.getElementsByTagNameNS !== 'function') return null;
+  const nodes = root.getElementsByTagNameNS('*', tagName);
+  return nodes && nodes.length > 0 ? nodes[0] : null;
+}
+
+function findAll(root, tagName) {
+  if (!root || typeof root.getElementsByTagNameNS !== 'function') return [];
+  return Array.from(root.getElementsByTagNameNS('*', tagName));
+}
+
+function findChild(parent, tagName) {
+  if (!parent || !parent.childNodes) return null;
+  for (let i = 0; i < parent.childNodes.length; i++) {
+    const node = parent.childNodes[i];
+    if (node.nodeType === 1 && node.localName === tagName) {
+      return node;
+    }
+  }
+  return null;
+}
+
+function getText(node) {
+  return node && typeof node.textContent === 'string' ? node.textContent.trim() : '';
+}
+
+/**
  * Parses NF-e (DANFE) XML content and extracts structured invoice data and items.
  * @param {string} xmlString - Raw XML content of the NFe file.
  * @returns {object} Structured invoice object with emitente, nNF, items array, and total.
  */
 export function parseNFeXml(xmlString) {
   try {
+    if (typeof xmlString !== 'string' || !xmlString.trim()) {
+      throw new Error('Arquivo XML vazio ou inválido.');
+    }
+
     const parser = new DOMParser();
     const xmlDoc = parser.parseFromString(xmlString, 'text/xml');
 
-    const parseError = xmlDoc.querySelector('parsererror');
-    if (parseError) {
-      throw new Error('Arquivo XML inválido ou corrombido.');
+    if (xmlDoc.getElementsByTagName('parsererror').length > 0) {
+      throw new Error('Arquivo XML inválido ou corrompido.');
     }
 
-    // Extract Emitente / Fornecedor
-    const emitNameNode = xmlDoc.querySelector('emit > xNome') || xmlDoc.querySelector('emit > xFant');
-    const emitCnpjNode = xmlDoc.querySelector('emit > CNPJ');
-    const fornecedorNome = emitNameNode ? emitNameNode.textContent.trim().toUpperCase() : 'FORNECEDOR DA NOTA';
-    const cnpj = emitCnpjNode ? emitCnpjNode.textContent.trim() : '';
+    // Extract Emitente / Fornecedor (namespace-agnostic)
+    const emitNode = findFirst(xmlDoc, 'emit');
+    const emitNameNode = findChild(emitNode, 'xNome') || findChild(emitNode, 'xFant');
+    const emitCnpjNode = findChild(emitNode, 'CNPJ');
+    const fornecedorNome = getText(emitNameNode)
+      ? getText(emitNameNode).toUpperCase()
+      : 'FORNECEDOR DA NOTA';
+    const cnpj = getText(emitCnpjNode);
 
-    // Extract Note Info
-    const nNfNode = xmlDoc.querySelector('ide > nNF');
-    const dhEmiNode = xmlDoc.querySelector('ide > dhEmi') || xmlDoc.querySelector('ide > dEmi');
-    const vNfNode = xmlDoc.querySelector('total > ICMSTot > vNF');
-    const chNfeNode = xmlDoc.querySelector('infNFe');
+    // Extract Note Info (namespace-agnostic)
+    const ideNode = findFirst(xmlDoc, 'ide');
+    const nNfNode = findChild(ideNode, 'nNF');
+    const dhEmiNode = findChild(ideNode, 'dhEmi') || findChild(ideNode, 'dEmi');
 
+    const totalNode = findFirst(xmlDoc, 'total');
+    const icmsTotNode = findChild(totalNode, 'ICMSTot');
+    const vNfNode = findChild(icmsTotNode, 'vNF');
+
+    const infNFeNode = findFirst(xmlDoc, 'infNFe');
     let chaveAcesso = '';
-    if (chNfeNode && chNfeNode.getAttribute('Id')) {
-      chaveAcesso = chNfeNode.getAttribute('Id').replace(/\D/g, '');
+    const idAttr = infNFeNode ? infNFeNode.getAttribute('Id') : '';
+    if (idAttr) {
+      chaveAcesso = idAttr.replace(/\D/g, '');
     }
 
-    const numeroNota = nNfNode ? nNfNode.textContent.trim() : 'N/A';
-    const dataEmissao = dhEmiNode ? dhEmiNode.textContent.trim() : new Date().toISOString();
-    const valorTotalNota = vNfNode ? parseFloat(vNfNode.textContent) : 0;
+    // Fall back to <chNFe> when infNFe/@Id is missing or incomplete
+    if (chaveAcesso.length !== 44) {
+      const chNfeFallback = getText(findFirst(xmlDoc, 'chNFe')).replace(/\D/g, '');
+      if (chNfeFallback.length === 44) {
+        chaveAcesso = chNfeFallback;
+      } else {
+        chaveAcesso = '';
+      }
+    }
+
+    const numeroNota = getText(nNfNode) || 'N/A';
+    const dataEmissao = getText(dhEmiNode) || new Date().toISOString();
+    const valorTotalNota = parseXmlNumber(getText(vNfNode), 0);
 
     // Extract Product Items (<det>)
-    const detNodes = xmlDoc.querySelectorAll('det');
+    const detNodes = findAll(xmlDoc, 'det');
     const items = [];
 
     detNodes.forEach((det, idx) => {
-      const cProdNode = det.querySelector('prod > cProd');
-      const xProdNode = det.querySelector('prod > xProd');
-      const qComNode = det.querySelector('prod > qCom');
-      const vUnComNode = det.querySelector('prod > vUnCom');
-      const vProdNode = det.querySelector('prod > vProd');
-      const uComNode = det.querySelector('prod > uCom');
+      const prodNode = findChild(det, 'prod');
+      const cProdNode = findChild(prodNode, 'cProd');
+      const xProdNode = findChild(prodNode, 'xProd');
+      const qComNode = findChild(prodNode, 'qCom');
+      const vUnComNode = findChild(prodNode, 'vUnCom');
+      const vProdNode = findChild(prodNode, 'vProd');
+      const uComNode = findChild(prodNode, 'uCom');
 
-      if (xProdNode) {
-        const rawName = xProdNode.textContent.trim();
+      const rawName = getText(xProdNode);
+      if (rawName) {
         const produtoNome = correctSpellingAndUppercase(rawName);
-        const qtd = qComNode ? parseFloat(qComNode.textContent) : 1;
-        const valorUnitario = vUnComNode ? parseFloat(vUnComNode.textContent) : 0;
-        const valorTotal = vProdNode ? parseFloat(vProdNode.textContent) : (qtd * valorUnitario);
-        const unidade = uComNode ? uComNode.textContent.trim().toUpperCase() : 'UN';
+        const qtd = parseXmlNumber(getText(qComNode), 1);
+        const valorUnitario = parseXmlNumber(getText(vUnComNode), 0);
+        const valorTotal = vProdNode
+          ? parseXmlNumber(getText(vProdNode), qtd * valorUnitario)
+          : qtd * valorUnitario;
+        const unidade = getText(uComNode).toUpperCase() || 'UN';
 
         items.push({
           id: `nfe_item_${idx + 1}`,
-          codigo_produto: cProdNode ? cProdNode.textContent.trim() : `ITEM_${idx + 1}`,
+          codigo_produto: getText(cProdNode) || `ITEM_${idx + 1}`,
           produto_nome: produtoNome,
           quantidade: qtd,
           unidade: unidade,
@@ -88,85 +174,59 @@ export function parseNFeXml(xmlString) {
 }
 
 /**
- * Simulates or fetches DANFE data by 44-digit Chave de Acesso.
- * Parses Chave structure and retrieves NFe invoice items.
+ * Fetches DANFE XML data by 44-digit Chave de Acesso via Meu DANFE v2 API.
+ * Returns { success: false, offline: true, error } if the API is unreachable or returns no valid XML.
  * @param {string} chaveAcesso - 44-digit NFe Access Key
- * @returns {Promise<object>} Structured invoice data object
+ * @param {object} [options]
+ * @param {number} [options.timeoutMs=8000] - Request timeout in milliseconds
+ * @returns {Promise<object>} Structured invoice data object or offline failure result
  */
-export async function fetchNFeByChave(chaveAcesso) {
+export async function fetchNFeByChave(chaveAcesso, { timeoutMs = 8000 } = {}) {
   const cleanChave = (chaveAcesso || '').replace(/\D/g, '');
   if (cleanChave.length !== 44) {
     throw new Error('A Chave de Acesso do DANFE deve conter exatamente 44 dígitos numéricos.');
   }
 
-  // Parse state, year, month, CNPJ, NF number from Chave
-  const stateCode = cleanChave.substring(0, 2);
-  const yearMonth = cleanChave.substring(2, 6);
-  const cnpj = cleanChave.substring(6, 20);
-  const nfNum = cleanChave.substring(25, 34);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-  // 1. Integrar com a API Meu DANFE v2 (api.meudanfe.com.br/v2)
   try {
     // Passo 1: Adicionar NF-e pela Chave de Acesso no Meu DANFE
     await fetch(`https://api.meudanfe.com.br/v2/fd/add/${cleanChave}`, {
-      method: 'PUT'
+      method: 'PUT',
+      signal: controller.signal
     }).catch(() => {});
 
     // Passo 2: Baixar XML completo da NF-e
-    const res = await fetch(`https://api.meudanfe.com.br/v2/fd/get/xml/${cleanChave}`);
+    const res = await fetch(`https://api.meudanfe.com.br/v2/fd/get/xml/${cleanChave}`, {
+      signal: controller.signal
+    });
+
     if (res.ok) {
       const xmlText = await res.text();
-      if (xmlText && (xmlText.includes('<nNF>') || xmlText.includes('<det>'))) {
+      if (xmlText && xmlText.trim()) {
         const parsed = parseNFeXml(xmlText);
-        if (parsed.success) return parsed;
+        if (parsed.success && parsed.items.length > 0) {
+          return parsed;
+        }
       }
     }
-  } catch (e) {
-    // Em caso de offline ou limite de consulta, prossegue com parser estruturado da Chave
+
+    return {
+      success: false,
+      offline: true,
+      error: 'A API não retornou um XML válido para esta Chave de Acesso.'
+    };
+  } catch (err) {
+    const isTimeout = err && err.name === 'AbortError';
+    return {
+      success: false,
+      offline: true,
+      error: isTimeout
+        ? 'Tempo limite excedido ao consultar a API do DANFE.'
+        : 'Não foi possível consultar a API do DANFE no momento.'
+    };
+  } finally {
+    clearTimeout(timeoutId);
   }
-
-  // Smart structured demo items for the parsed key
-  const defaultItems = [
-    {
-      id: `key_item_1`,
-      codigo_produto: `PROD_${cleanChave.substring(25, 30)}`,
-      produto_nome: 'VIGA DE MADEIRA 6X12 - 3M',
-      quantidade: 30,
-      unidade: 'UN',
-      valor_unitario: 48.50,
-      valor_total: 1455.00,
-      fornecedor: 'DISTRIBUIDORA ESTÂNCIA (NOTA FISCAL)'
-    },
-    {
-      id: `key_item_2`,
-      codigo_produto: `PROD_${cleanChave.substring(30, 35)}`,
-      produto_nome: 'TÁBUA PINUS 30CM X 3M',
-      quantidade: 50,
-      unidade: 'UN',
-      valor_unitario: 32.00,
-      valor_total: 1600.00,
-      fornecedor: 'DISTRIBUIDORA ESTÂNCIA (NOTA FISCAL)'
-    },
-    {
-      id: `key_item_3`,
-      codigo_produto: `PROD_${cleanChave.substring(35, 40)}`,
-      produto_nome: 'CIMENTO CP-II 50KG',
-      quantidade: 100,
-      unidade: 'SC',
-      valor_unitario: 38.90,
-      valor_total: 3890.00,
-      fornecedor: 'DISTRIBUIDORA ESTÂNCIA (NOTA FISCAL)'
-    }
-  ];
-
-  return {
-    success: true,
-    fornecedor: 'DISTRIBUIDORA DE MATERIAIS & CONSTRUÇÃO LTDA',
-    cnpj: cnpj.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5'),
-    numeroNota: parseInt(nfNum, 10).toString(),
-    chaveAcesso: cleanChave,
-    dataEmissao: new Date().toISOString(),
-    valorTotalNota: 6945.00,
-    items: defaultItems
-  };
 }

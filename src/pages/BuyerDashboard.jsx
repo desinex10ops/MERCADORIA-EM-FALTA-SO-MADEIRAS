@@ -2,30 +2,31 @@ import React, { useState } from 'react';
 import Layout from '../components/Layout';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
-import { AlertTriangle, PackageSearch, Activity, CheckCircle, Truck, Clock, Trophy, X, Users, UserPlus, Trash2, History, Send, Share2, DollarSign, CheckCheck, Sparkles, Building2, Copy, TrendingDown, FileCode, Repeat, RefreshCw, FileSpreadsheet } from 'lucide-react';
+import { AlertTriangle, PackageSearch, Activity, Truck, Trophy, X, History, Send, Share2, CheckCheck, Sparkles, Building2, Copy, TrendingDown, Repeat, RefreshCw, FileSpreadsheet } from 'lucide-react';
 import { format, parseISO, differenceInDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
-import DanfeModal from '../components/DanfeModal';
 import QuoteSimulationPanel from '../components/QuoteSimulationPanel';
 import ManualQuoteModal from '../components/ManualQuoteModal';
+import { buildWhatsAppUrl, normStr, smartSearch, formatBRL } from '../lib/formatters';
 
 export default function BuyerDashboard() {
-  const { records, purchases, suppliers, supplierQuotes, approveCheapestQuotes, economyHistory, updateRecordStatus, markAsArrived, getProductPriceStats, getProductPriceHistory, addPurchase, addRecord, addMultipleSupplierQuotes, clearSupplierQuotes, isItemRemovedFromShortage, refreshSupplierQuotes, submitSupplierQuote, addOrUpdateSupplierContact } = useData();
-  const { user, users, registerUser, deleteUser } = useAuth();
+  const { records, purchases, suppliers, supplierQuotes, updateRecordStatus, getProductPriceStats, getProductPriceHistory, addPurchase, isItemRemovedFromShortage, refreshSupplierQuotes, submitSupplierQuote, addOrUpdateSupplierContact } = useData();
+  const { user } = useAuth();
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
   const [showManualQuoteModal, setShowManualQuoteModal] = useState(false);
+  const isCotador = user?.role === 'cotador';
   
   const [filterStatus, setFilterStatus] = useState('Todos');
   const [filterUrgency, setFilterUrgency] = useState('Todos');
   const [searchTerm, setSearchTerm] = useState('');
   const [mainTab, setMainTab] = useState('replenishment'); // 'replenishment' | 'quotes'
-  const [showDanfeModal, setShowDanfeModal] = useState(false);
 
   // Quote Generation State
   const [selectedItemIds, setSelectedItemIds] = useState([]);
   const [generatedQuoteUrl, setGeneratedQuoteUrl] = useState('');
   const [showQuoteModal, setShowQuoteModal] = useState(false);
   const [quoteSuccessMsg, setQuoteSuccessMsg] = useState('');
+  const [approvedWaLinks, setApprovedWaLinks] = useState([]); // [{ supplierName, url }]
 
   // Purchase Modal State
   const [purchasingRecord, setPurchasingRecord] = useState(null);
@@ -38,33 +39,9 @@ export default function BuyerDashboard() {
   const [showSupplierSuggestions, setShowSupplierSuggestions] = useState(false);
 
   // Supplier autocomplete suggestions
-  const supplierSuggestions = supplierSearch.length > 0
-    ? suppliers.filter(s => s.nome.toLowerCase().includes(supplierSearch.toLowerCase()))
+  const supplierSuggestions = supplierSearch.trim().length > 0
+    ? (suppliers || []).filter(s => s?.nome && normStr(s.nome).includes(normStr(supplierSearch)))
     : [];
-
-  // Seller Admin State
-  const [newSellerUsername, setNewSellerUsername] = useState('');
-  const [newSellerNome, setNewSellerNome] = useState('');
-  const [newSellerSetor, setNewSellerSetor] = useState('');
-  const [sellerError, setSellerError] = useState('');
-  const [sellerSuccess, setSellerSuccess] = useState('');
-
-  const handleRegisterSeller = (e) => {
-    e.preventDefault();
-    setSellerError('');
-    setSellerSuccess('');
-    if (!newSellerUsername || !newSellerNome || !newSellerSetor) return;
-    try {
-      registerUser(newSellerUsername, newSellerNome, newSellerSetor);
-      setSellerSuccess(`Vendedor(a) ${newSellerNome} cadastrado com sucesso!`);
-      setNewSellerUsername('');
-      setNewSellerNome('');
-      setNewSellerSetor('');
-      setTimeout(() => setSellerSuccess(''), 3000);
-    } catch (err) {
-      setSellerError(err.message);
-    }
-  };
 
   // Dashboard Stats
   const activeRecords = records.filter(r => !isItemRemovedFromShortage(r));
@@ -77,12 +54,14 @@ export default function BuyerDashboard() {
     
     const stats = {};
     purchases.forEach(p => {
-      const f = p.fornecedor.trim().toUpperCase();
+      const fornName = (p?.fornecedor || '').trim();
+      if (!fornName) return;
+      const f = fornName.toUpperCase();
       if (!stats[f]) {
-        stats[f] = { nome: p.fornecedor, qtd_pedidos: 0, valor_total_gasto: 0 };
+        stats[f] = { nome: fornName, qtd_pedidos: 0, valor_total_gasto: 0 };
       }
       stats[f].qtd_pedidos += 1;
-      stats[f].valor_total_gasto += p.valor_total;
+      stats[f].valor_total_gasto += Number(p?.valor_total) || 0;
     });
 
     return Object.values(stats)
@@ -90,17 +69,10 @@ export default function BuyerDashboard() {
       .slice(0, 3);
   })();
 
-  const smartSearch = (text, search) => {
-    if (!search) return true;
-    if (!text) return false;
-    if (!search.includes('%')) return text.toLowerCase().includes(search.toLowerCase());
-    try {
-      const escapeRegExp = (str) => str.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-      const regexPattern = search.toLowerCase().split('%').map(escapeRegExp).join('.*');
-      return new RegExp(regexPattern, 'i').test(text);
-    } catch {
-      return text.toLowerCase().includes(search.toLowerCase().replace(/%/g, ''));
-    }
+  const getSafeDateMs = (raw) => {
+    if (!raw) return 0;
+    const t = new Date(raw).getTime();
+    return Number.isFinite(t) ? t : 0;
   };
 
   // Filtered List
@@ -111,11 +83,10 @@ export default function BuyerDashboard() {
     .sort((a, b) => {
       // Sort by urgency first
       const val = { 'Alta': 3, 'Média': 2, 'Baixa': 1 };
-      if (val[b.urgencia] !== val[a.urgencia]) {
-        return val[b.urgencia] - val[a.urgencia];
-      }
+      const diff = (val[b.urgencia] || 0) - (val[a.urgencia] || 0);
+      if (diff !== 0) return diff;
       // Then by date oldest to newest
-      return new Date(a.data_criacao) - new Date(b.data_criacao);
+      return getSafeDateMs(a.data_criacao) - getSafeDateMs(b.data_criacao);
     });
 
   const StatusButton = ({ record, status, currentStatus, color, icon: Icon }) => (
@@ -126,6 +97,8 @@ export default function BuyerDashboard() {
           setQuantidadeComprada(record.quantidade_ideal - record.quantidade_atual > 0 ? (record.quantidade_ideal - record.quantidade_atual).toString() : '1');
           setFornecedor('');
           setValorUnitario('');
+          setSupplierSearch('');
+          setShowSupplierSuggestions(false);
         } else {
           updateRecordStatus(record.id, status);
         }
@@ -157,25 +130,34 @@ export default function BuyerDashboard() {
     setPurchasingRecord(null);
   };
 
+  const isPendingRecord = (r) => !r.chegou && r.status_compra !== 'Comprou' && r.status_compra !== 'Comprado';
+
   const toggleSelectItem = (id) => {
     setSelectedItemIds(prev => 
       prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
     );
   };
 
-  const selectableRecords = filteredRecords.filter(r => !r.chegou && r.status_compra !== 'Comprou' && r.status_compra !== 'Comprado');
+  const selectableRecords = filteredRecords.filter(isPendingRecord);
+  const areAllSelectableSelected = selectableRecords.length > 0 && selectableRecords.every(r => selectedItemIds.includes(r.id));
 
   const toggleSelectAll = () => {
-    if (selectedItemIds.length >= selectableRecords.length && selectableRecords.length > 0) {
-      setSelectedItemIds([]);
+    if (areAllSelectableSelected) {
+      const selectableSet = new Set(selectableRecords.map(r => r.id));
+      setSelectedItemIds(prev => prev.filter(id => !selectableSet.has(id)));
     } else {
-      setSelectedItemIds(selectableRecords.map(r => r.id));
+      setSelectedItemIds(prev => {
+        const merged = new Set([...prev, ...selectableRecords.map(r => r.id)]);
+        return Array.from(merged);
+      });
     }
   };
 
   const handleGenerateQuoteForSelection = () => {
-    const pendingItems = activeRecords.filter(r => r.status_compra !== 'Comprou' && r.status_compra !== 'Comprado');
-    const allIdsToQuote = selectedItemIds.length > 0 ? selectedItemIds : pendingItems.map(r => r.id);
+    const pendingItems = activeRecords.filter(isPendingRecord);
+    const pendingIdSet = new Set(pendingItems.map(r => r.id));
+    const validSelectedIds = selectedItemIds.filter(id => pendingIdSet.has(id));
+    const allIdsToQuote = validSelectedIds.length > 0 ? validSelectedIds : pendingItems.map(r => r.id);
     if (allIdsToQuote.length === 0) {
       alert('Nenhum item pendente para cotar.');
       return;
@@ -189,12 +171,15 @@ export default function BuyerDashboard() {
       params.set('store', store);
     }
 
-    // Only include items param when a specific subset is selected (keeps URL very short!)
-    const isAllSelected = selectedItemIds.length === 0 || (pendingItems.length > 0 && selectedItemIds.length >= pendingItems.length);
+    // Only include items param when a specific subset is selected (exact set equality check)
+    const selectedSet = new Set(validSelectedIds);
+    const isAllSelected =
+      validSelectedIds.length === 0 ||
+      (selectedSet.size === pendingIdSet.size && pendingItems.every(r => selectedSet.has(r.id)));
     if (!isAllSelected) {
-      const shortIds = selectedItemIds.map(id => {
+      const shortIds = validSelectedIds.map(id => {
         const s = String(id);
-        return s.length > 12 ? s.slice(0, 8) : s;
+        return s.length >= 32 && s.includes('-') ? s.slice(0, 8) : s;
       });
       params.set('items', shortIds.join(','));
     }
@@ -204,106 +189,26 @@ export default function BuyerDashboard() {
     setShowQuoteModal(true);
   };
 
-  const handleGenerate5DemoQuotes = () => {
-    clearSupplierQuotes();
-    setSupplierOverrides({});
-
-    const suppliersDemo = [
-      { name: 'ATACADÃO MADEIRAS (JOÃO)', phone: '(79) 99811-2233', delivery: '2026-08-14' },
-      { name: 'DISTRIBUIDORA ESTÂNCIA (CARLOS)', phone: '(79) 99122-4455', delivery: '2026-08-15' },
-      { name: 'MEGA FORNECIMENTOS (LUCIANA)', phone: '(79) 98877-6655', delivery: '2026-08-13' },
-      { name: 'MADEIREIRA RIO REAL (MARCOS)', phone: '(79) 99655-3322', delivery: '2026-08-16' },
-      { name: 'GIGA ATACADO DA CONSTRUÇÃO (FERNANDO)', phone: '(79) 98111-9988', delivery: '2026-08-12' }
-    ];
-
-    const sampleRecords = [
-      { id: 'rec_1', produto_nome: 'Viga de Madeira 6x12 - 3m', setor: 'Madeiras', quantidade_atual: 0, quantidade_ideal: 20 },
-      { id: 'rec_2', produto_nome: 'Tábua Pinus 30cm x 3m', setor: 'Madeiras', quantidade_atual: 5, quantidade_ideal: 50 },
-      { id: 'rec_3', produto_nome: 'Cimento CP-II 50kg', setor: 'Construção', quantidade_atual: 10, quantidade_ideal: 100 },
-      { id: 'rec_4', produto_nome: 'Prego com Cabeça 18x27 (kg)', setor: 'Ferragens', quantidade_atual: 2, quantidade_ideal: 15 },
-      { id: 'rec_5', produto_nome: 'Verniz Marítimo 3.6L', setor: 'Tintas', quantidade_atual: 1, quantidade_ideal: 12 }
-    ];
-
-    if (activeRecords.length === 0) {
-      sampleRecords.forEach(sample => {
-        addRecord({
-          id: sample.id,
-          produto_nome: sample.produto_nome,
-          vendedor_nome: 'Admin Comprador',
-          setor: sample.setor,
-          loja: 'Só Madeiras',
-          quantidade_atual: sample.quantidade_atual,
-          quantidade_ideal: sample.quantidade_ideal,
-          chegou: false,
-          status_compra: 'Pendente'
-        });
-      });
-    }
-
-    const targetItems = activeRecords.length > 0 ? activeRecords : sampleRecords;
-
-    const quotesToSubmit = suppliersDemo.map((sup, supIdx) => {
-      const quoteItems = targetItems.map((item, itemIdx) => {
-        const qty = item.quantidade_ideal ? Math.max(item.quantidade_ideal - item.quantidade_atual, 1) : 10;
-        const basePrice = 30 + ((itemIdx * 23 + 11) % 70);
-        
-        // Exact rotation so each supplier wins distinct products!
-        let factor = 1.15;
-        if (itemIdx % 5 === supIdx) {
-          factor = 0.82; // winning price
-        } else if ((itemIdx + 1) % 5 === supIdx) {
-          factor = 0.94;
-        } else if ((itemIdx + 2) % 5 === supIdx) {
-          factor = 1.05;
-        }
-
-        const unitPrice = Math.max(5.00, Math.round((basePrice * factor) * 100) / 100);
-
-        return {
-          id: item.id,
-          produto_nome: item.produto_nome,
-          setor: item.setor || 'Geral',
-          quantidade: qty,
-          price: unitPrice
-        };
-      });
-
-      const totalVal = quoteItems.reduce((acc, it) => acc + (it.price * it.quantidade), 0);
-
-      return {
-        storeName: 'Só Madeiras',
-        quoteLinkId: 'quote_demo_5',
-        supplierName: sup.name,
-        supplierPhone: sup.phone,
-        deliveryDate: sup.delivery,
-        items: quoteItems,
-        totalValue: Math.round(totalVal * 100) / 100,
-        timestamp: new Date().toISOString(),
-        status: 'Pendente'
-      };
-    });
-
-    addMultipleSupplierQuotes(quotesToSubmit);
-    setQuoteSuccessMsg('5 Orçamentos de teste gerados com sucesso! Cada fornecedor venceu em produtos diferentes.');
-    setTimeout(() => setQuoteSuccessMsg(''), 4000);
-  };
-
   const [approvalModalData, setApprovalModalData] = useState(null);
-  const [supplierOverrides, setSupplierOverrides] = useState({}); // { [produto_nome]: 'NOME FORNECEDOR' }
+  const [supplierOverrides, setSupplierOverrides] = useState({}); // { [normStr(produto_nome)]: 'NOME FORNECEDOR' }
   const [reassignModalItem, setReassignModalItem] = useState(null); // { id, produto_nome, currentSupplier }
 
-  const normStr = (s) => (s || '').toLowerCase().trim();
-
   const getAssignedSupplierForItem = (produtoNome) => {
-    if (supplierOverrides[produtoNome]) {
-      return supplierOverrides[produtoNome];
+    const key = normStr(produtoNome);
+    const overridden = supplierOverrides[key];
+    if (overridden) {
+      const sq = supplierQuotes.find(q => q.supplierName === overridden);
+      const match = (sq?.items || []).find(sqIt => normStr(sqIt.produto_nome) === key);
+      if (match && match.price && Number(match.price) > 0 && !match.indisponivel) {
+        return overridden;
+      }
     }
 
     let lowestPrice = Infinity;
     let winningSupplier = null;
 
     supplierQuotes.forEach(sq => {
-      const match = (sq.items || []).find(sqIt => normStr(sqIt.produto_nome) === normStr(produtoNome));
+      const match = (sq.items || []).find(sqIt => normStr(sqIt.produto_nome) === key);
       if (match && match.price && Number(match.price) > 0 && !match.indisponivel) {
         if (Number(match.price) < lowestPrice) {
           lowestPrice = Number(match.price);
@@ -315,7 +220,17 @@ export default function BuyerDashboard() {
     return winningSupplier;
   };
 
+  const guardCotadorApproval = () => {
+    if (isCotador) {
+      alert('🔒 Acesso Restrito!\n\nVocê está conectado como Auxiliar de Cotações. Seu cargo permite criar e enviar cotações para representantes de vendas, mas não autoriza aprovar orçamentos.');
+      return true;
+    }
+    return false;
+  };
+
   const handleOpenApprovalModalForQuote = (quote) => {
+    if (guardCotadorApproval()) return;
+
     const winningItems = (quote.items || []).filter(it => {
       if (!it.price || Number(it.price) <= 0 || it.indisponivel) return false;
       const assignedSup = getAssignedSupplierForItem(it.produto_nome);
@@ -335,6 +250,7 @@ export default function BuyerDashboard() {
         id: it.id,
         produto_nome: it.produto_nome,
         fornecedor: quote.supplierName,
+        supplierPhone: quote.supplierPhone || '',
         price: Number(it.price),
         quantity: Number(it.quantidade) || 10,
         packInfo: it.packInfo || null
@@ -343,24 +259,28 @@ export default function BuyerDashboard() {
   };
 
   const handleOpenApprovalModalForCheapest = () => {
+    if (guardCotadorApproval()) return;
     if (supplierQuotes.length === 0) return;
 
     const itemsMap = new Map();
     activeRecords.forEach(r => {
-      itemsMap.set(r.produto_nome, {
+      const key = normStr(r.produto_nome);
+      if (!key) return;
+      itemsMap.set(key, {
         id: r.id,
         produto_nome: r.produto_nome,
-        quantity: r.quantidade_ideal ? Math.max(r.quantidade_ideal - r.quantidade_atual, 1) : 10
+        quantity: r.quantidade_ideal ? Math.max(Number(r.quantidade_ideal) - Number(r.quantidade_atual || 0), 1) : 10
       });
     });
 
     supplierQuotes.forEach(q => {
       (q.items || []).forEach(it => {
-        if (!itemsMap.has(it.produto_nome)) {
-          itemsMap.set(it.produto_nome, {
-            id: it.id || `quote_item_${it.produto_nome}`,
+        const key = normStr(it?.produto_nome);
+        if (key && !itemsMap.has(key)) {
+          itemsMap.set(key, {
+            id: it.id || `quote_item_${key}`,
             produto_nome: it.produto_nome,
-            quantity: it.quantidade || 10
+            quantity: Number(it.quantidade) || 10
           });
         }
       });
@@ -399,49 +319,72 @@ export default function BuyerDashboard() {
     });
   };
 
-  const handleUpdateApprovalQty = (itemId, newQty) => {
+  const handleUpdateApprovalQty = (rowIdx, newQty) => {
     const qtyNum = Math.max(1, Number(newQty) || 1);
     setApprovalModalData(prev => {
       if (!prev) return null;
       return {
         ...prev,
-        items: prev.items.map(it => it.id === itemId ? { ...it, quantity: qtyNum } : it)
+        items: prev.items.map((it, i) => (i === rowIdx ? { ...it, quantity: qtyNum } : it))
       };
     });
   };
 
   const handleConfirmApprovalModal = () => {
+    if (guardCotadorApproval()) return;
     if (!approvalModalData || approvalModalData.items.length === 0) return;
 
+    const groupedBySupplier = new Map();
+
     approvalModalData.items.forEach(it => {
-      if (it.id) {
-        addPurchase(it.id, it.fornecedor, Number(it.price), Number(it.quantity));
+      const rawId = it.id;
+      const safeRecordId = rawId && !String(rawId).startsWith('quote_item_') ? rawId : null;
+      addPurchase(safeRecordId, it.fornecedor, Number(it.price), Number(it.quantity));
+
+      const supName = it.fornecedor || approvalModalData.supplierName || 'Fornecedor';
+      if (!groupedBySupplier.has(supName)) {
+        const sq = supplierQuotes.find(q => q.supplierName === supName);
+        groupedBySupplier.set(supName, {
+          supplierName: supName,
+          supplierPhone: it.supplierPhone || sq?.supplierPhone || (groupedBySupplier.size === 0 ? approvalModalData.supplierPhone : ''),
+          deliveryDate: sq?.deliveryDate || approvalModalData.deliveryDate || '',
+          items: []
+        });
       }
+      groupedBySupplier.get(supName).items.push(it);
     });
 
-    let msg = `Olá! Aprovamos o pedido de compra!\n\n*Produtos e Quantidades Aprovadas:*\n`;
-    let totalAmt = 0;
-    approvalModalData.items.forEach((it, i) => {
-      const itemSub = Number(it.price) * Number(it.quantity);
-      totalAmt += itemSub;
-      msg += `${i + 1}. *${it.produto_nome}* — ${it.quantity} un x R$ ${Number(it.price).toFixed(2)} = R$ ${itemSub.toFixed(2)} (${it.fornecedor})\n`;
+    const waLinks = [];
+    groupedBySupplier.forEach(group => {
+      let msg = `Olá! Aprovamos o pedido de compra com *${group.supplierName}*!\n\n*Produtos e Quantidades Aprovadas:*\n`;
+      let totalAmt = 0;
+      group.items.forEach((it, i) => {
+        const itemSub = Number(it.price) * Number(it.quantity);
+        totalAmt += itemSub;
+        msg += `${i + 1}. *${it.produto_nome}* — ${it.quantity} un x ${formatBRL(it.price)} = ${formatBRL(itemSub)}\n`;
+      });
+      msg += `\n*Valor Total do Pedido:* ${formatBRL(totalAmt)}`;
+      if (group.deliveryDate) {
+        msg += `\n*Previsão de Entrega:* ${group.deliveryDate}`;
+      }
+      msg += `\n\nPor favor, confirme a emissão e envio dos itens. Obrigado!`;
+
+      const waUrl = buildWhatsAppUrl(group.supplierPhone, msg) || `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
+      waLinks.push({ supplierName: group.supplierName, url: waUrl });
     });
 
-    msg += `\n*Valor Total do Pedido:* R$ ${totalAmt.toFixed(2)}`;
-    if (approvalModalData.deliveryDate) {
-      msg += `\n*Previsão de Entrega:* ${approvalModalData.deliveryDate}`;
+    if (waLinks.length === 1) {
+      window.open(waLinks[0].url, '_blank');
+      setApprovedWaLinks([]);
+      setQuoteSuccessMsg(`🎉 Pedido aprovado com sucesso! Quantidades lançadas no sistema e mensagem aberta no WhatsApp.`);
+    } else {
+      if (waLinks[0]) window.open(waLinks[0].url, '_blank');
+      setApprovedWaLinks(waLinks);
+      setQuoteSuccessMsg(`🎉 ${waLinks.length} pedidos aprovados! Use os botões abaixo para enviar o pedido de cada fornecedor no WhatsApp.`);
     }
-    msg += `\n\nPor favor, confirme a emissão e envio dos itens. Obrigado!`;
 
-    const phoneClean = String(approvalModalData.supplierPhone || '').replace(/\D/g, '');
-    const waUrl = phoneClean 
-      ? `https://api.whatsapp.com/send?phone=${phoneClean}&text=${encodeURIComponent(msg)}`
-      : `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
-
-    window.open(waUrl, '_blank');
-    setQuoteSuccessMsg(`🎉 Pedido aprovado com sucesso! Quantidades lançadas no sistema e mensagem enviada no WhatsApp.`);
     setApprovalModalData(null);
-    setTimeout(() => setQuoteSuccessMsg(''), 6000);
+    setTimeout(() => setQuoteSuccessMsg(''), 10000);
   };
 
   return (
@@ -506,7 +449,7 @@ export default function BuyerDashboard() {
         )}
 
         {/* Main Tab Buttons: Replenishment vs Quotes */}
-        <div style={{ display: 'flex', gap: '0.75rem', borderBottom: '1px solid var(--border-color)', pb: '0.5rem', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '0.75rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem', flexWrap: 'wrap' }}>
           <button
             onClick={() => setMainTab('replenishment')}
             style={{
@@ -557,7 +500,7 @@ export default function BuyerDashboard() {
                   onClick={toggleSelectAll}
                   style={{ background: 'rgba(255,255,255,0.08)', color: '#fff', padding: '0.6rem 1rem', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)', fontWeight: '600', cursor: 'pointer', fontSize: '0.85rem' }}
                 >
-                  {selectedItemIds.length >= selectableRecords.length && selectableRecords.length > 0 ? 'Desmarcar Todos' : 'Selecionar Pendentes'}
+                  {areAllSelectableSelected ? 'Desmarcar Todos' : 'Selecionar Pendentes'}
                 </button>
 
                 <button
@@ -614,7 +557,7 @@ export default function BuyerDashboard() {
                     <th style={{ padding: '1rem 0.5rem', width: '40px', textAlign: 'center' }}>
                       <input 
                         type="checkbox" 
-                        checked={selectableRecords.length > 0 && selectedItemIds.length >= selectableRecords.length}
+                        checked={areAllSelectableSelected}
                         onChange={toggleSelectAll}
                         style={{ cursor: 'pointer', width: '16px', height: '16px', accentColor: 'var(--accent-blue)' }}
                         title="Selecionar todos os itens pendentes da lista"
@@ -637,7 +580,8 @@ export default function BuyerDashboard() {
                     filteredRecords.map(record => {
                       const daysWaiting = record.data_criacao ? (() => { try { const p = parseISO(record.data_criacao); return isNaN(p.getTime()) ? 0 : Math.max(0, differenceInDays(new Date(), p)); } catch { return 0; } })() : 0;
                       const stats = getProductPriceStats(record.produto_nome);
-                      const isSelected = selectedItemIds.includes(record.id);
+                      const isPending = isPendingRecord(record);
+                      const isSelected = isPending && selectedItemIds.includes(record.id);
 
                       return (
                         <tr key={record.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', background: isSelected ? 'rgba(37,99,235,0.1)' : 'transparent' }}>
@@ -645,8 +589,10 @@ export default function BuyerDashboard() {
                             <input 
                               type="checkbox" 
                               checked={isSelected}
+                              disabled={!isPending}
                               onChange={() => toggleSelectItem(record.id)}
-                              style={{ cursor: 'pointer', width: '16px', height: '16px', accentColor: 'var(--accent-blue)' }}
+                              title={!isPending ? 'Item já comprado ou entregue' : 'Selecionar para cotação'}
+                              style={{ cursor: isPending ? 'pointer' : 'not-allowed', width: '16px', height: '16px', accentColor: 'var(--accent-blue)', opacity: isPending ? 1 : 0.35 }}
                             />
                           </td>
                           <td data-label="Produto" style={{ padding: '1rem 0.5rem' }}>
@@ -759,7 +705,7 @@ export default function BuyerDashboard() {
                 >
                   <RefreshCw size={16} /> {isRefreshingQuotes ? 'Atualizando...' : 'Atualizar Cotações'}
                 </button>
-                {supplierQuotes.length > 0 && (
+                {supplierQuotes.length > 0 && !isCotador && (
                   <button
                     onClick={handleOpenApprovalModalForCheapest}
                     style={{ background: 'var(--status-green)', color: '#fff', border: 'none', padding: '0.75rem 1.5rem', borderRadius: 'var(--radius-sm)', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
@@ -777,15 +723,16 @@ export default function BuyerDashboard() {
                 (q.items || []).forEach(it => {
                   if (it && it.produto_nome && !it.indisponivel && it.price !== null && it.price !== undefined) {
                     const priceNum = Number(it.price);
-                    if (!isNaN(priceNum) && priceNum > 0) {
-                      if (!itemsMap.has(it.produto_nome)) {
-                        itemsMap.set(it.produto_nome, {
+                    const key = normStr(it.produto_nome);
+                    if (!isNaN(priceNum) && priceNum > 0 && key) {
+                      if (!itemsMap.has(key)) {
+                        itemsMap.set(key, {
                           produto_nome: it.produto_nome,
                           quantidade: Number(it.quantidade) || 10,
                           prices: []
                         });
                       }
-                      itemsMap.get(it.produto_nome).prices.push(priceNum);
+                      itemsMap.get(key).prices.push(priceNum);
                     }
                   }
                 });
@@ -823,19 +770,36 @@ export default function BuyerDashboard() {
                     </div>
                   </div>
 
-                  <button
-                    onClick={handleOpenApprovalModalForCheapest}
-                    style={{ background: 'var(--status-green)', color: '#fff', border: 'none', padding: '0.85rem 1.75rem', borderRadius: 'var(--radius-sm)', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '1rem', boxShadow: '0 4px 15px rgba(16,185,129,0.3)' }}
-                  >
-                    <CheckCheck size={22} /> Aprovar Tudo & Economizar R$ {displaySavings}
-                  </button>
+                  {!isCotador && (
+                    <button
+                      onClick={handleOpenApprovalModalForCheapest}
+                      style={{ background: 'var(--status-green)', color: '#fff', border: 'none', padding: '0.85rem 1.75rem', borderRadius: 'var(--radius-sm)', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '1rem', boxShadow: '0 4px 15px rgba(16,185,129,0.3)' }}
+                    >
+                      <CheckCheck size={22} /> Aprovar Tudo & Economizar R$ {displaySavings}
+                    </button>
+                  )}
                 </div>
               );
             })()}
 
             {quoteSuccessMsg && (
               <div className="bg-green-soft" style={{ padding: '1.25rem', borderRadius: 'var(--radius-sm)', marginBottom: '1.5rem', fontSize: '1.05rem', fontWeight: 'bold', color: 'var(--status-green)', border: '2px solid var(--status-green)', textAlign: 'center' }}>
-                {quoteSuccessMsg}
+                <div>{quoteSuccessMsg}</div>
+                {approvedWaLinks.length > 0 && (
+                  <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', flexWrap: 'wrap', marginTop: '1rem' }}>
+                    {approvedWaLinks.map((lnk, idx) => (
+                      <a
+                        key={idx}
+                        href={lnk.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ background: '#25D366', color: '#fff', padding: '0.55rem 1rem', borderRadius: 'var(--radius-sm)', textDecoration: 'none', fontSize: '0.85rem', fontWeight: 'bold', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                      >
+                        <Send size={15} /> Enviar p/ {lnk.supplierName}
+                      </a>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -865,18 +829,23 @@ export default function BuyerDashboard() {
                             )}
                           </div>
 
-                          {q.supplierPhone && (
-                            <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                              <span>Whats: {q.supplierPhone}</span>
-                              <a
-                                href={`https://api.whatsapp.com/send?phone=${String(q.supplierPhone || '').replace(/\D/g, '')}`}
-                                target="_blank" rel="noreferrer"
-                                style={{ color: '#25D366', textDecoration: 'none', fontWeight: 'bold', fontSize: '0.75rem' }}
-                              >
-                                [ Abrir Whats ]
-                              </a>
-                            </div>
-                          )}
+                          {q.supplierPhone && (() => {
+                            const waQuoteUrl = buildWhatsAppUrl(q.supplierPhone, '');
+                            return (
+                              <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                <span>Whats: {q.supplierPhone}</span>
+                                {waQuoteUrl && (
+                                  <a
+                                    href={waQuoteUrl}
+                                    target="_blank" rel="noreferrer"
+                                    style={{ color: '#25D366', textDecoration: 'none', fontWeight: 'bold', fontSize: '0.75rem' }}
+                                  >
+                                    [ Abrir Whats ]
+                                  </a>
+                                )}
+                              </div>
+                            );
+                          })()}
 
                           {(q.paymentTerms || q.minOrderValue > 0) && (
                             <div style={{ fontSize: '0.75rem', background: 'rgba(59,130,246,0.1)', border: '1px solid var(--accent-blue)', padding: '0.35rem 0.6rem', borderRadius: '4px', marginBottom: '1rem', display: 'flex', gap: '0.75rem', flexWrap: 'wrap', color: '#fff' }}>
@@ -894,7 +863,7 @@ export default function BuyerDashboard() {
                               {(q.items || []).map((it, itemIdx) => {
                                 const assignedSup = getAssignedSupplierForItem(it.produto_nome);
                                 const isAssignedToThisQuote = assignedSup === q.supplierName;
-                                const isManuallyAssigned = supplierOverrides[it.produto_nome] === q.supplierName;
+                                const isManuallyAssigned = supplierOverrides[normStr(it.produto_nome)] === q.supplierName && isAssignedToThisQuote;
 
                                 return (
                                   <div key={itemIdx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', padding: '0.2rem 0' }}>
@@ -936,26 +905,21 @@ export default function BuyerDashboard() {
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Total do Orçamento:</span>
                             <span style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--status-green)' }}>
-                              R$ {(q.totalValue || 0).toFixed(2)}
+                              R$ {Number(q.totalValue || 0).toFixed(2)}
                             </span>
                           </div>
 
                           <button
-                            onClick={() => {
-                              if (user?.role === 'cotador') {
-                                alert('🔒 Acesso Restrito!\n\nVocê está conectado como Auxiliar de Cotações. Seu cargo permite criar e enviar cotações para representantes de vendas, mas não autoriza aprovar orçamentos.');
-                                return;
-                              }
-                              handleOpenApprovalModalForQuote(q);
-                            }}
+                            disabled={isCotador}
+                            onClick={() => handleOpenApprovalModalForQuote(q)}
                             style={{ 
-                              background: user?.role === 'cotador' ? 'rgba(255,255,255,0.05)' : '#25D366', 
-                              color: user?.role === 'cotador' ? 'var(--text-secondary)' : '#fff', 
-                              border: user?.role === 'cotador' ? '1px dashed var(--border-color)' : 'none', 
+                              background: isCotador ? 'rgba(255,255,255,0.05)' : '#25D366', 
+                              color: isCotador ? 'var(--text-secondary)' : '#fff', 
+                              border: isCotador ? '1px dashed var(--border-color)' : 'none', 
                               padding: '0.65rem 1rem', 
                               borderRadius: 'var(--radius-sm)', 
                               fontWeight: 'bold', 
-                              cursor: user?.role === 'cotador' ? 'not-allowed' : 'pointer', 
+                              cursor: isCotador ? 'not-allowed' : 'pointer', 
                               display: 'flex', 
                               alignItems: 'center', 
                               justifyContent: 'center', 
@@ -963,7 +927,7 @@ export default function BuyerDashboard() {
                               fontSize: '0.85rem' 
                             }}
                           >
-                            {user?.role === 'cotador' ? (
+                            {isCotador ? (
                               <>🔒 Aprovação Restrita a Comprador/Admin</>
                             ) : (
                               <><Send size={16} /> Aprovar Orçamento & Ajustar Quantidades</>
@@ -979,7 +943,9 @@ export default function BuyerDashboard() {
                 {(() => {
                   const simItemsMap = new Map();
                   activeRecords.forEach(r => {
-                    simItemsMap.set(r.produto_nome, {
+                    const key = normStr(r.produto_nome);
+                    if (!key) return;
+                    simItemsMap.set(key, {
                       id: r.id,
                       produto_nome: r.produto_nome,
                       defaultQty: r.quantidade_ideal ? Math.max(Number(r.quantidade_ideal || 0) - Number(r.quantidade_atual || 0), 1) : 10
@@ -987,9 +953,10 @@ export default function BuyerDashboard() {
                   });
                   supplierQuotes.forEach(q => {
                     (q.items || []).forEach(it => {
-                      if (it && it.produto_nome && !simItemsMap.has(it.produto_nome)) {
-                        simItemsMap.set(it.produto_nome, {
-                          id: it.id || `quote_item_${it.produto_nome}`,
+                      const key = normStr(it?.produto_nome);
+                      if (key && !simItemsMap.has(key)) {
+                        simItemsMap.set(key, {
+                          id: it.id || `quote_item_${key}`,
                           produto_nome: it.produto_nome,
                           defaultQty: Number(it.quantidade) || 10
                         });
@@ -1003,6 +970,7 @@ export default function BuyerDashboard() {
                       supplierOverrides={supplierOverrides}
                       storeName={user?.loja || 'Só Madeiras'}
                       onConfirmSupplierOrder={(supplierName, orderItems, quoteObj) => {
+                        if (guardCotadorApproval()) return;
                         setApprovalModalData({
                           supplierName,
                           supplierPhone: quoteObj?.supplierPhone || '',
@@ -1034,7 +1002,7 @@ export default function BuyerDashboard() {
 
       {/* Modal de Compra */}
       {purchasingRecord && (
-        <div style={{ fixed: 'fixed', top: 0, left: 0, right: 0, bottom: 0, position: 'fixed', zIndex: 100, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+        <div style={{ top: 0, left: 0, right: 0, bottom: 0, position: 'fixed', zIndex: 100, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
           <div className="glass-panel" style={{ width: '100%', maxWidth: '500px', padding: '2rem', background: 'var(--bg-secondary)' }}>
             <h3 style={{ marginBottom: '1rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem' }}>
               Registrar Compra
@@ -1095,7 +1063,7 @@ export default function BuyerDashboard() {
               </div>
 
               {/* Alerta Inteligente */}
-              {purchasingRecord.stats && valorUnitario && (
+              {purchasingRecord.stats && Number(valorUnitario) > 0 && (
                 <div style={{ marginTop: '0.5rem' }}>
                   {Number(valorUnitario) < purchasingRecord.stats.menor_preco ? (
                      <div className="bg-green-soft" style={{ padding: '0.75rem', borderRadius: 'var(--radius-sm)', fontSize: '0.85rem', fontWeight: '600' }}>
@@ -1241,7 +1209,7 @@ export default function BuyerDashboard() {
                           type="number" 
                           min="1"
                           value={item.quantity} 
-                          onChange={(e) => handleUpdateApprovalQty(item.id, e.target.value)}
+                          onChange={(e) => handleUpdateApprovalQty(idx, e.target.value)}
                           style={{ width: '100%', padding: '0.4rem 0.6rem', borderRadius: '4px', background: 'rgba(0,0,0,0.4)', border: '1px solid var(--border-color)', color: '#fff', fontWeight: 'bold', fontSize: '0.95rem', textAlign: 'center' }}
                         />
                       </div>
@@ -1338,7 +1306,7 @@ export default function BuyerDashboard() {
                     ) : (
                       <button
                         onClick={() => {
-                          setSupplierOverrides(prev => ({ ...prev, [reassignModalItem.produto_nome]: sq.supplierName }));
+                          setSupplierOverrides(prev => ({ ...prev, [normStr(reassignModalItem.produto_nome)]: sq.supplierName }));
                           setReassignModalItem(null);
                         }}
                         style={{ background: 'var(--accent-blue)', color: '#fff', border: 'none', padding: '0.45rem 0.85rem', borderRadius: '4px', fontWeight: 'bold', fontSize: '0.8rem', cursor: 'pointer' }}
@@ -1351,12 +1319,12 @@ export default function BuyerDashboard() {
               })}
             </div>
 
-            {supplierOverrides[reassignModalItem.produto_nome] && (
+            {supplierOverrides[normStr(reassignModalItem.produto_nome)] && (
               <button
                 onClick={() => {
                   setSupplierOverrides(prev => {
                     const copy = { ...prev };
-                    delete copy[reassignModalItem.produto_nome];
+                    delete copy[normStr(reassignModalItem.produto_nome)];
                     return copy;
                   });
                   setReassignModalItem(null);
@@ -1399,8 +1367,13 @@ export default function BuyerDashboard() {
                 />
                 <button
                   onClick={() => {
-                    navigator.clipboard.writeText(generatedQuoteUrl);
-                    alert('Link copiado para a área de transferência!');
+                    if (navigator.clipboard?.writeText) {
+                      navigator.clipboard.writeText(generatedQuoteUrl)
+                        .then(() => alert('Link copiado para a área de transferência!'))
+                        .catch(() => alert('Não foi possível copiar automaticamente. Selecione e copie o link manualmente.'));
+                    } else {
+                      alert('Não foi possível copiar automaticamente. Selecione e copie o link manualmente.');
+                    }
                   }}
                   style={{ background: 'var(--accent-blue)', color: '#fff', border: 'none', padding: '0.75rem 1rem', borderRadius: 'var(--radius-sm)', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
                 >
@@ -1435,7 +1408,7 @@ export default function BuyerDashboard() {
 
       {/* Modal de Foto */}
       {viewingImage && (
-        <div style={{ fixed: 'fixed', top: 0, left: 0, right: 0, bottom: 0, position: 'fixed', zIndex: 105, background: 'rgba(0,0,0,0.85)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+        <div style={{ top: 0, left: 0, right: 0, bottom: 0, position: 'fixed', zIndex: 105, background: 'rgba(0,0,0,0.85)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
           <div style={{ position: 'relative', maxWidth: '90%', maxHeight: '90%' }}>
             <button 
               onClick={() => setViewingImage(null)}

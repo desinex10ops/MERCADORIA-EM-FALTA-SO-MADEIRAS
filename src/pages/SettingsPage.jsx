@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import Layout from '../components/Layout';
 import { useData } from '../context/DataContext';
 import { Settings, CheckCircle2, PackageCheck, ShoppingCart, ShieldCheck } from 'lucide-react';
@@ -6,14 +6,23 @@ import { Settings, CheckCircle2, PackageCheck, ShoppingCart, ShieldCheck } from 
 export default function SettingsPage() {
   const { appSettings, updateAppSettings } = useData();
   const [savedToast, setSavedToast] = useState(false);
+  const toastTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const currentRule = appSettings?.removeFromShortageWhen || 'chegou';
 
-  const handleSelectRule = (value) => {
+  const handleSelectRule = async (value) => {
     if (value === currentRule) return;
-    updateAppSettings({ removeFromShortageWhen: value });
+    const res = await updateAppSettings({ removeFromShortageWhen: value });
+    if (res && res.ok === false) return;
     setSavedToast(true);
-    setTimeout(() => setSavedToast(false), 3000);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setSavedToast(false), 3000);
   };
 
   const options = [
@@ -23,7 +32,8 @@ export default function SettingsPage() {
       description:
         "O item continua na lista de falta após o comprador marcar 'Comprou' (mostrando que já foi comprado) e só sai quando o conferente/vendedor confirmar que chegou na loja.",
       icon: PackageCheck,
-      accent: 'var(--status-green)'
+      accent: 'var(--status-green)',
+      selectedBg: 'rgba(16, 185, 129, 0.1)'
     },
     {
       value: 'comprou',
@@ -31,7 +41,8 @@ export default function SettingsPage() {
       description:
         "Assim que o comprador marcar 'Comprou', o item sai automaticamente da lista de falta e vai para o histórico.",
       icon: ShoppingCart,
-      accent: 'var(--accent-blue)'
+      accent: 'var(--accent-blue)',
+      selectedBg: 'rgba(59, 130, 246, 0.1)'
     }
   ];
 
@@ -102,7 +113,7 @@ export default function SettingsPage() {
                     padding: '1.25rem',
                     borderRadius: 'var(--radius-md)',
                     border: isSelected ? `2px solid ${opt.accent}` : '1px solid var(--border-color)',
-                    background: isSelected ? 'rgba(59, 130, 246, 0.08)' : 'rgba(0, 0, 0, 0.15)',
+                    background: isSelected ? opt.selectedBg : 'rgba(0, 0, 0, 0.15)',
                     cursor: 'pointer',
                     display: 'flex',
                     alignItems: 'flex-start',

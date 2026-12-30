@@ -11,18 +11,28 @@ export default function Layout({ children }) {
 
   const effectiveRole = user?.role === 'admin_filial' ? 'comprador' : user?.role;
   const isVendedor = effectiveRole === 'vendedor';
+  const isComprador = effectiveRole === 'comprador';
+  const isCotador = effectiveRole === 'cotador';
 
   const arrivedRecords = (records || []).filter(r => r.chegou);
 
-  const unreadCount = arrivedRecords.filter(r => !(readNotificationIds || []).includes(r.id)).length;
+  const readIdsSet = new Set((readNotificationIds || []).map(String));
+  const unreadCount = arrivedRecords.filter(r => !readIdsSet.has(String(r.id))).length;
   
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [theme, setTheme] = useState(() => localStorage.getItem('@MercadoriaData:theme') || 'dark');
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem('@MercadoriaData:theme') || 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passError, setPassError] = useState('');
   const [passSuccess, setPassSuccess] = useState('');
+  const [isSavingPass, setIsSavingPass] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
 
   useEffect(() => {
@@ -31,7 +41,11 @@ export default function Layout({ children }) {
     } else {
       document.body.classList.remove('light-mode');
     }
-    localStorage.setItem('@MercadoriaData:theme', theme);
+    try {
+      localStorage.setItem('@MercadoriaData:theme', theme);
+    } catch {
+      // ignore storage write errors
+    }
   }, [theme]);
 
   // Close mobile drawer on route change
@@ -43,13 +57,21 @@ export default function Layout({ children }) {
     setTheme(prev => prev === 'dark' ? 'light' : 'dark');
   };
 
-  const handlePasswordSubmit = (e) => {
+  const closePasswordModal = () => {
+    setShowPasswordModal(false);
+    setNewPassword('');
+    setConfirmPassword('');
+    setPassError('');
+    setPassSuccess('');
+  };
+
+  const handlePasswordSubmit = async (e) => {
     e.preventDefault();
     setPassError('');
     setPassSuccess('');
 
-    if (newPassword.length < 3) {
-      setPassError('A senha deve ter pelo menos 3 caracteres.');
+    if (newPassword.length < 6) {
+      setPassError('A senha deve ter pelo menos 6 caracteres.');
       return;
     }
 
@@ -58,21 +80,31 @@ export default function Layout({ children }) {
       return;
     }
 
-    changePassword(newPassword);
-    setPassSuccess('Senha alterada com sucesso!');
-    setNewPassword('');
-    setConfirmPassword('');
-    setTimeout(() => {
-      setPassSuccess('');
-      setShowPasswordModal(false);
-    }, 2000);
+    setIsSavingPass(true);
+    try {
+      const result = await changePassword(newPassword);
+      if (result && result.ok === false) {
+        setPassError(result.error || 'Erro ao alterar a senha.');
+        return;
+      }
+      setPassSuccess('Senha alterada com sucesso!');
+      setNewPassword('');
+      setConfirmPassword('');
+      setTimeout(() => {
+        closePasswordModal();
+      }, 1500);
+    } catch (err) {
+      setPassError(err?.message || 'Erro ao alterar a senha.');
+    } finally {
+      setIsSavingPass(false);
+    }
   };
 
   useEffect(() => {
     const handleScroll = () => {
       setShowScrollTop(window.scrollY > 300);
     };
-    window.addEventListener('scroll', handleScroll);
+    window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
@@ -80,7 +112,10 @@ export default function Layout({ children }) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const mainDashboardPath = user?.role === 'vendedor' ? "/vendedor" : "/comprador";
+  const mainDashboardPath = isVendedor ? "/vendedor" : "/comprador";
+  const roleLabel = isVendedor
+    ? (user?.setor || 'Vendedor')
+    : (isCotador ? 'Auxiliar de Cotações' : 'Administração');
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', flexDirection: 'column', overflowX: 'hidden' }}>
@@ -97,14 +132,15 @@ export default function Layout({ children }) {
             type="button"
             className="mobile-menu-btn"
             onClick={() => setMobileMenuOpen(true)}
-            style={{ background: 'rgba(255,255,255,0.08)', border: '1px solid var(--border-color)', color: '#fff', padding: '0.45rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+            style={{ background: 'var(--btn-glass-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', padding: '0.45rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
             title="Abrir Menu"
+            aria-label="Abrir Menu"
           >
             <Menu size={22} />
           </button>
 
           <div style={{ background: 'var(--accent-blue)', padding: '0.45rem', borderRadius: 'var(--radius-sm)', display: 'flex', alignItems: 'center' }}>
-            {isVendedor ? <PackagePlus size={20} color="white" /> : <LayoutDashboard size={20} color="white" />}
+            {isVendedor ? <PackagePlus size={20} color="#fff" /> : <LayoutDashboard size={20} color="#fff" />}
           </div>
           <h2 className="mobile-h2 hide-on-mobile" style={{ fontSize: '1.2rem', fontWeight: 800 }}>Controle de Faltas</h2>
         </div>
@@ -113,22 +149,22 @@ export default function Layout({ children }) {
           <div style={{ textAlign: 'right', display: 'block' }}>
             <div style={{ fontWeight: '700', color: 'var(--accent-blue)', fontSize: '0.9rem' }}>{user?.nome}</div>
             <div className="hide-on-mobile" style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', textTransform: 'capitalize' }}>
-              {user?.role === 'vendedor' ? user?.setor : (user?.role === 'cotador' ? 'Auxiliar de Cotações' : 'Administração')}
+              {roleLabel}
             </div>
           </div>
 
-          <button onClick={toggleTheme} style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }} title="Alternar Tema">
+          <button type="button" onClick={toggleTheme} style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }} title="Alternar Tema" aria-label="Alternar Tema">
             {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </button>
 
-          <button onClick={() => setShowPasswordModal(true)} className="hide-on-mobile" style={{ 
+          <button type="button" onClick={() => setShowPasswordModal(true)} className="hide-on-mobile" style={{ 
             background: 'transparent', border: 'none', color: 'var(--text-secondary)',
             cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem'
-          }} title="Alterar Senha">
+          }} title="Alterar Senha" aria-label="Alterar Senha">
             <Lock size={18} />
           </button>
 
-          <button onClick={logout} className="hide-on-mobile" style={{ 
+          <button type="button" onClick={logout} className="hide-on-mobile" style={{ 
             background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-primary)',
             padding: '0.4rem 0.75rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', fontWeight: 600
           }}>
@@ -147,21 +183,23 @@ export default function Layout({ children }) {
 
       <div className={`mobile-menu-drawer ${mobileMenuOpen ? 'open' : ''}`}>
         {/* Drawer Header */}
-        <div style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(0,0,0,0.2)' }}>
+        <div style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--input-bg)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
             <div style={{ background: 'var(--accent-blue)', padding: '0.5rem', borderRadius: '8px', color: '#fff' }}>
               <Building2 size={20} />
             </div>
             <div>
-              <div style={{ fontWeight: 800, color: '#fff', fontSize: '0.95rem' }}>{user?.nome}</div>
+              <div style={{ fontWeight: 800, color: 'var(--text-primary)', fontSize: '0.95rem' }}>{user?.nome}</div>
               <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                {user?.role === 'vendedor' ? `Vendedor • ${user?.setor || 'Geral'}` : user?.role === 'cotador' ? 'Cotador' : 'Administração'}
+                {isVendedor ? `Vendedor • ${user?.setor || 'Geral'}` : isCotador ? 'Cotador' : 'Administração'}
               </div>
             </div>
           </div>
 
           <button 
+            type="button"
             onClick={() => setMobileMenuOpen(false)}
+            aria-label="Fechar Menu"
             style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
           >
             <X size={22} />
@@ -188,7 +226,7 @@ export default function Layout({ children }) {
             <ChevronRight size={16} />
           </NavLink>
 
-          {(effectiveRole === 'comprador' || effectiveRole === 'cotador') && (
+          {(isComprador || isCotador) && (
             <NavLink 
               to="/equipe" 
               onClick={() => setMobileMenuOpen(false)}
@@ -199,14 +237,18 @@ export default function Layout({ children }) {
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.9rem'
               })}
             >
-              <span style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                <Users size={18} color="var(--accent-blue)" /> GESTÃO DE EQUIPE
-              </span>
-              <ChevronRight size={16} />
+              {({ isActive }) => (
+                <>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <Users size={18} color={isActive ? 'currentColor' : 'var(--accent-blue)'} /> GESTÃO DE EQUIPE
+                  </span>
+                  <ChevronRight size={16} />
+                </>
+              )}
             </NavLink>
           )}
 
-          {effectiveRole === 'comprador' && (
+          {isComprador && (
             <NavLink 
               to="/economia" 
               onClick={() => setMobileMenuOpen(false)}
@@ -217,10 +259,14 @@ export default function Layout({ children }) {
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.9rem'
               })}
             >
-              <span style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                <TrendingDown size={18} color="var(--status-green)" /> ECONOMIA
-              </span>
-              <ChevronRight size={16} />
+              {({ isActive }) => (
+                <>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <TrendingDown size={18} color={isActive ? 'currentColor' : 'var(--status-green)'} /> ECONOMIA
+                  </span>
+                  <ChevronRight size={16} />
+                </>
+              )}
             </NavLink>
           )}
 
@@ -234,16 +280,20 @@ export default function Layout({ children }) {
               display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.9rem'
             })}
           >
-            <span style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-              <Bell size={18} color={unreadCount > 0 ? "var(--status-green)" : "currentColor"} /> NOTIFICAÇÕES
-            </span>
-            <span style={{ 
-              background: unreadCount > 0 ? 'var(--status-green)' : 'rgba(255,255,255,0.1)', 
-              color: unreadCount > 0 ? '#fff' : 'var(--text-secondary)', 
-              borderRadius: '12px', padding: '0.1rem 0.6rem', fontSize: '0.75rem', fontWeight: 'bold' 
-            }}>
-              {unreadCount}
-            </span>
+            {({ isActive }) => (
+              <>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                  <Bell size={18} color={isActive ? 'currentColor' : (unreadCount > 0 ? 'var(--status-green)' : 'currentColor')} /> NOTIFICAÇÕES
+                </span>
+                <span style={{ 
+                  background: isActive ? 'rgba(255,255,255,0.22)' : (unreadCount > 0 ? 'var(--status-green)' : 'var(--btn-glass-bg)'), 
+                  color: isActive || unreadCount > 0 ? '#fff' : 'var(--text-secondary)', 
+                  borderRadius: '12px', padding: '0.1rem 0.6rem', fontSize: '0.75rem', fontWeight: 'bold' 
+                }}>
+                  {unreadCount}
+                </span>
+              </>
+            )}
           </NavLink>
 
           <NavLink 
@@ -278,7 +328,7 @@ export default function Layout({ children }) {
             <ChevronRight size={16} />
           </NavLink>
 
-          {(effectiveRole === 'comprador' || effectiveRole === 'cotador') && (
+          {isComprador && (
             <NavLink 
               to="/configuracoes" 
               onClick={() => setMobileMenuOpen(false)}
@@ -298,15 +348,17 @@ export default function Layout({ children }) {
         </div>
 
         {/* Drawer Footer Actions */}
-        <div style={{ padding: '1.25rem 1rem', borderTop: '1px solid var(--border-color)', display: 'grid', gap: '0.75rem', background: 'rgba(0,0,0,0.2)' }}>
+        <div style={{ padding: '1.25rem 1rem', borderTop: '1px solid var(--border-color)', display: 'grid', gap: '0.75rem', background: 'var(--input-bg)' }}>
           <button 
+            type="button"
             onClick={() => { setMobileMenuOpen(false); setShowPasswordModal(true); }}
-            style={{ width: '100%', background: 'rgba(255,255,255,0.05)', color: '#fff', border: '1px solid var(--border-color)', padding: '0.65rem 1rem', borderRadius: 'var(--radius-sm)', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem' }}
+            style={{ width: '100%', background: 'var(--btn-glass-bg)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', padding: '0.65rem 1rem', borderRadius: 'var(--radius-sm)', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem' }}
           >
             <Lock size={16} /> Alterar Senha
           </button>
 
           <button 
+            type="button"
             onClick={logout}
             style={{ width: '100%', background: 'rgba(239,68,68,0.15)', color: 'var(--status-red)', border: '1px solid var(--status-red)', padding: '0.65rem 1rem', borderRadius: 'var(--radius-sm)', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem' }}
           >
@@ -322,7 +374,7 @@ export default function Layout({ children }) {
             to={mainDashboardPath} 
             end
             style={({ isActive }) => ({
-              padding: '1rem 0', color: isActive ? 'white' : 'var(--text-secondary)', textDecoration: 'none',
+              padding: '1rem 0', color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)', textDecoration: 'none',
               borderBottom: isActive ? '2px solid var(--accent-blue)' : '2px solid transparent',
               fontWeight: isActive ? '600' : 'normal', display: 'flex', alignItems: 'center', gap: '0.5rem', whiteSpace: 'nowrap'
             })}
@@ -331,11 +383,11 @@ export default function Layout({ children }) {
             Painel Principal
           </NavLink>
 
-          {(effectiveRole === 'comprador' || effectiveRole === 'cotador') && (
+          {(isComprador || isCotador) && (
             <NavLink 
               to="/equipe" 
               style={({ isActive }) => ({
-                padding: '1rem 0', color: isActive ? 'white' : 'var(--text-secondary)', textDecoration: 'none',
+                padding: '1rem 0', color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)', textDecoration: 'none',
                 borderBottom: isActive ? '2px solid var(--accent-blue)' : '2px solid transparent',
                 fontWeight: isActive ? '600' : 'normal', display: 'flex', alignItems: 'center', gap: '0.5rem', whiteSpace: 'nowrap'
               })}
@@ -344,11 +396,11 @@ export default function Layout({ children }) {
             </NavLink>
           )}
 
-          {effectiveRole === 'comprador' && (
+          {isComprador && (
             <NavLink 
               to="/economia" 
               style={({ isActive }) => ({
-                padding: '1rem 0', color: isActive ? 'white' : 'var(--text-secondary)', textDecoration: 'none',
+                padding: '1rem 0', color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)', textDecoration: 'none',
                 borderBottom: isActive ? '2px solid var(--accent-blue)' : '2px solid transparent',
                 fontWeight: isActive ? '600' : 'normal', display: 'flex', alignItems: 'center', gap: '0.5rem', whiteSpace: 'nowrap'
               })}
@@ -360,14 +412,14 @@ export default function Layout({ children }) {
           <NavLink 
             to="/notificacoes" 
             style={({ isActive }) => ({
-              padding: '1rem 0', color: isActive ? 'white' : 'var(--text-secondary)', textDecoration: 'none',
+              padding: '1rem 0', color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)', textDecoration: 'none',
               borderBottom: isActive ? '2px solid var(--status-green)' : '2px solid transparent',
               fontWeight: isActive ? '600' : 'normal', display: 'flex', alignItems: 'center', gap: '0.5rem', whiteSpace: 'nowrap'
             })}
           >
             <Bell size={18} color={unreadCount > 0 ? "var(--status-green)" : "currentColor"} /> NOTIFICAÇÕES
             <span style={{ 
-              background: unreadCount > 0 ? 'var(--status-green)' : 'rgba(255,255,255,0.1)', 
+              background: unreadCount > 0 ? 'var(--status-green)' : 'var(--btn-glass-bg)', 
               color: unreadCount > 0 ? '#fff' : 'var(--text-secondary)', 
               borderRadius: '12px', padding: '0.1rem 0.5rem', fontSize: '0.75rem', fontWeight: 'bold' 
             }}>
@@ -378,7 +430,7 @@ export default function Layout({ children }) {
           <NavLink 
             to="/produtos" 
             style={({ isActive }) => ({
-              padding: '1rem 0', color: isActive ? 'white' : 'var(--text-secondary)', textDecoration: 'none',
+              padding: '1rem 0', color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)', textDecoration: 'none',
               borderBottom: isActive ? '2px solid var(--accent-blue)' : '2px solid transparent',
               fontWeight: isActive ? '600' : 'normal', display: 'flex', alignItems: 'center', gap: '0.5rem', whiteSpace: 'nowrap'
             })}
@@ -388,18 +440,18 @@ export default function Layout({ children }) {
           <NavLink 
             to="/historico" 
             style={({ isActive }) => ({
-              padding: '1rem 0', color: isActive ? 'white' : 'var(--text-secondary)', textDecoration: 'none',
+              padding: '1rem 0', color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)', textDecoration: 'none',
               borderBottom: isActive ? '2px solid var(--accent-blue)' : '2px solid transparent',
               fontWeight: isActive ? '600' : 'normal', display: 'flex', alignItems: 'center', gap: '0.5rem', whiteSpace: 'nowrap'
             })}
           >
             <History size={18} /> Histórico
           </NavLink>
-          {(effectiveRole === 'comprador' || effectiveRole === 'cotador') && (
+          {isComprador && (
             <NavLink 
               to="/configuracoes" 
               style={({ isActive }) => ({
-                padding: '1rem 0', color: isActive ? 'white' : 'var(--text-secondary)', textDecoration: 'none',
+                padding: '1rem 0', color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)', textDecoration: 'none',
                 borderBottom: isActive ? '2px solid var(--accent-blue)' : '2px solid transparent',
                 fontWeight: isActive ? '600' : 'normal', display: 'flex', alignItems: 'center', gap: '0.5rem', whiteSpace: 'nowrap'
               })}
@@ -420,7 +472,9 @@ export default function Layout({ children }) {
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 1200, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
           <div className="glass-panel" style={{ width: '100%', maxWidth: '400px', padding: '2rem', background: 'var(--bg-secondary)', position: 'relative' }}>
             <button 
-              onClick={() => setShowPasswordModal(false)}
+              type="button"
+              onClick={closePasswordModal}
+              aria-label="Fechar Modal"
               style={{ position: 'absolute', top: '15px', right: '15px', background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
             >
               <X size={20} />
@@ -434,23 +488,25 @@ export default function Layout({ children }) {
 
             <form onSubmit={handlePasswordSubmit} style={{ display: 'grid', gap: '1rem' }}>
               <div>
-                <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Nova Senha</label>
+                <label htmlFor="modal-new-password" style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Nova Senha (mín. 6 caracteres)</label>
                 <input 
-                  type="password" required value={newPassword} onChange={e => setNewPassword(e.target.value)}
-                  style={{ width: '100%', padding: '0.75rem', borderRadius: 'var(--radius-sm)', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
+                  id="modal-new-password"
+                  type="password" required minLength={6} autoComplete="new-password" value={newPassword} onChange={e => setNewPassword(e.target.value)}
+                  style={{ width: '100%', padding: '0.75rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
                 />
               </div>
               
               <div>
-                <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Confirmar Nova Senha</label>
+                <label htmlFor="modal-confirm-password" style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Confirmar Nova Senha</label>
                 <input 
-                  type="password" required value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)}
-                  style={{ width: '100%', padding: '0.75rem', borderRadius: 'var(--radius-sm)', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
+                  id="modal-confirm-password"
+                  type="password" required minLength={6} autoComplete="new-password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)}
+                  style={{ width: '100%', padding: '0.75rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
                 />
               </div>
 
-              <button type="submit" style={{ padding: '0.75rem', borderRadius: 'var(--radius-sm)', border: 'none', background: 'var(--accent-blue)', color: 'var(--text-primary)', fontWeight: 'bold', cursor: 'pointer', marginTop: '0.5rem' }}>
-                Salvar Senha
+              <button type="submit" disabled={isSavingPass} style={{ padding: '0.75rem', borderRadius: 'var(--radius-sm)', border: 'none', background: 'var(--accent-blue)', color: '#fff', fontWeight: 'bold', cursor: isSavingPass ? 'not-allowed' : 'pointer', opacity: isSavingPass ? 0.7 : 1, marginTop: '0.5rem' }}>
+                {isSavingPass ? 'Salvando...' : 'Salvar Senha'}
               </button>
             </form>
           </div>
@@ -460,13 +516,15 @@ export default function Layout({ children }) {
       {/* Scroll to Top Button */}
       {showScrollTop && (
         <button
+          type="button"
           onClick={scrollToTop}
+          aria-label="Voltar ao topo"
           style={{
             position: 'fixed',
             bottom: '2rem',
             right: '2rem',
             background: 'var(--accent-blue)',
-            color: 'white',
+            color: '#fff',
             border: 'none',
             borderRadius: '50%',
             width: '50px',

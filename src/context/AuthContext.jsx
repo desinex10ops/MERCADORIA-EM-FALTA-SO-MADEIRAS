@@ -1,9 +1,37 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { safeJsonParse } from '../lib/formatters';
 
-const AuthContext = createContext();
+const AuthContext = createContext(null);
 
-export const useAuth = () => useContext(AuthContext);
+export const useAuth = () => {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used within an AuthProvider');
+  }
+  return ctx;
+};
+
+const VALID_ROLES = ['comprador', 'cotador', 'vendedor'];
+
+const normalizeUser = (u) => {
+  if (!u || typeof u !== 'object') return u;
+  const copy = { ...u };
+  if (!copy.loja || copy.loja === 'Ki Madeiras') {
+    copy.loja = 'Só Madeiras';
+  }
+  if (copy.role === 'admin_filial') {
+    copy.role = 'comprador';
+  }
+  return copy;
+};
+
+const generateUid = () => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `u_${crypto.randomUUID()}`;
+  }
+  return `u_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+};
 
 const defaultInitialUsers = [
   {
@@ -38,33 +66,34 @@ export const AuthProvider = ({ children }) => {
 
   // Synchronously initialize users list from localStorage or defaults
   const [usersInfo, setUsersInfo] = useState(() => {
-    const delSaved = localStorage.getItem('@MercadoriaAuth:deleted_usernames');
-    const delUsers = delSaved ? (JSON.parse(delSaved) || []) : [];
+    const delUsers = safeJsonParse(localStorage.getItem('@MercadoriaAuth:deleted_usernames'), [], true);
 
     const map = new Map();
     defaultInitialUsers.forEach(u => {
       if (!delUsers.includes(u.username.toLowerCase())) {
-        map.set(u.username.toLowerCase(), u);
+        map.set(u.username.toLowerCase(), normalizeUser(u));
       }
     });
 
-    const saved = localStorage.getItem('@MercadoriaAuth:users_list');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          parsed.forEach(u => {
-            if (u && u.username && !delUsers.includes(u.username.toLowerCase())) {
-              map.set(u.username.toLowerCase(), u);
-            }
-          });
+    const parsed = safeJsonParse(localStorage.getItem('@MercadoriaAuth:users_list'), null, true);
+    if (parsed) {
+      parsed.forEach(u => {
+        if (u && u.username && !delUsers.includes(u.username.toLowerCase())) {
+          map.set(u.username.toLowerCase(), normalizeUser(u));
         }
-      } catch (e) {}
+      });
     }
-    const merged = Array.from(map.values());
-    localStorage.setItem('@MercadoriaAuth:users_list', JSON.stringify(merged));
-    return merged;
+    return Array.from(map.values());
   });
+
+  // Persist usersInfo changes to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem('@MercadoriaAuth:users_list', JSON.stringify(usersInfo));
+    } catch (e) {
+      console.warn('LocalStorage write warning for users_list:', e);
+    }
+  }, [usersInfo]);
 
   // Load active user and sync remote users on mount
   useEffect(() => {
@@ -72,45 +101,36 @@ export const AuthProvider = ({ children }) => {
       try {
         const { data } = await supabase.from('users').select('*');
         if (data && data.length > 0) {
-          const delSaved = localStorage.getItem('@MercadoriaAuth:deleted_usernames');
-          const delUsers = delSaved ? (JSON.parse(delSaved) || []) : [];
+          const delUsers = safeJsonParse(localStorage.getItem('@MercadoriaAuth:deleted_usernames'), [], true);
 
           setUsersInfo(prev => {
             const map = new Map();
             // Put remote users first
             data.forEach(u => {
               if (u && u.username && !delUsers.includes(u.username.toLowerCase())) {
-                map.set(u.username.toLowerCase(), u);
+                map.set(u.username.toLowerCase(), normalizeUser(u));
               }
             });
             // Supplement with local users
             prev.forEach(u => {
               if (u && u.username && !delUsers.includes(u.username.toLowerCase()) && !map.has(u.username.toLowerCase())) {
-                map.set(u.username.toLowerCase(), u);
+                map.set(u.username.toLowerCase(), normalizeUser(u));
               }
             });
-            const merged = Array.from(map.values());
-            localStorage.setItem('@MercadoriaAuth:users_list', JSON.stringify(merged));
-            return merged;
+            return Array.from(map.values());
           });
         }
       } catch (e) {}
-    };
-    
-    const sanitizeUser = (u) => {
-      if (!u) return u;
-      const copy = { ...u };
-      if (!copy.loja || copy.loja === 'Ki Madeiras') copy.loja = 'Só Madeiras';
-      if (copy.role === 'admin_filial') copy.role = 'comprador';
-      return copy;
     };
 
     const storedLocalUser = localStorage.getItem('@MercadoriaAuth:user');
     const storedSessionUser = sessionStorage.getItem('@MercadoriaAuth:user');
     if (storedLocalUser) {
-      try { setUser(sanitizeUser(JSON.parse(storedLocalUser))); } catch (e) {}
+      const parsed = safeJsonParse(storedLocalUser, null);
+      if (parsed) setUser(normalizeUser(parsed));
     } else if (storedSessionUser) {
-      try { setUser(sanitizeUser(JSON.parse(storedSessionUser))); } catch (e) {}
+      const parsed = safeJsonParse(storedSessionUser, null);
+      if (parsed) setUser(normalizeUser(parsed));
     }
     
     fetchUsers().finally(() => setLoading(false));
@@ -119,7 +139,7 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const login = async (username, password, keepConnected = true) => {
-    const searchUsername = username.trim().toLowerCase();
+    const searchUsername = (username || '').trim().toLowerCase();
     
     let foundUser = null;
 
@@ -146,24 +166,18 @@ export const AuthProvider = ({ children }) => {
       throw new Error('Usuário ou senha inválidos.');
     }
 
-    if (!foundUser.loja || foundUser.loja === 'Ki Madeiras') {
-      foundUser.loja = 'Só Madeiras';
-    }
-    if (foundUser.role === 'admin_filial') {
-      foundUser.role = 'comprador';
-    }
-
-    setUser(foundUser);
+    const normalizedUser = normalizeUser(foundUser);
+    setUser(normalizedUser);
     
     if (keepConnected) {
-      localStorage.setItem('@MercadoriaAuth:user', JSON.stringify(foundUser));
+      localStorage.setItem('@MercadoriaAuth:user', JSON.stringify(normalizedUser));
       sessionStorage.removeItem('@MercadoriaAuth:user');
     } else {
-      sessionStorage.setItem('@MercadoriaAuth:user', JSON.stringify(foundUser));
+      sessionStorage.setItem('@MercadoriaAuth:user', JSON.stringify(normalizedUser));
       localStorage.removeItem('@MercadoriaAuth:user');
     }
     
-    return foundUser;
+    return normalizedUser;
   };
 
   const registerUser = (userData, paramNome, paramSetor, paramLoja, paramRole) => {
@@ -192,52 +206,80 @@ export const AuthProvider = ({ children }) => {
     if (existingUser) {
       return { success: false, message: 'Já existe um membro cadastrado com este nome de usuário / login.' };
     }
-    
-    const newUserUid = `u_${Date.now()}`;
-    const newUser = {
-      uid: newUserUid,
+
+    // Clear from deleted_usernames if re-registering a previously deleted username
+    const delUsers = safeJsonParse(localStorage.getItem('@MercadoriaAuth:deleted_usernames'), [], true);
+    if (delUsers.includes(usernameStandard)) {
+      const nextDel = delUsers.filter(u => u !== usernameStandard);
+      localStorage.setItem('@MercadoriaAuth:deleted_usernames', JSON.stringify(nextDel));
+    }
+
+    const newUser = normalizeUser({
+      uid: generateUid(),
       username: usernameStandard,
       password: input.password ? String(input.password).trim() : '123',
-      role: input.role || 'cotador',
+      role: VALID_ROLES.includes(input.role) ? input.role : 'cotador',
       nome: nomeStr,
       setor: (input.setor || 'Geral').trim(),
       loja: input.loja || 'Só Madeiras'
-    };
+    });
 
     const updatedUsers = [newUser, ...usersInfo];
     setUsersInfo(updatedUsers);
-    localStorage.setItem('@MercadoriaAuth:users_list', JSON.stringify(updatedUsers));
 
     try {
-      supabase.from('users').insert([newUser]).then();
+      supabase.from('users').insert([newUser]).then().catch(() => {});
     } catch (e) {}
 
     return { success: true, user: newUser };
   };
 
   const updateUserRole = (username, newRole) => {
+    if (!VALID_ROLES.includes(newRole)) {
+      console.warn(`Invalid role ignored: ${newRole}`);
+      return { ok: false, error: 'Perfil inválido.' };
+    }
     const norm = (s) => (s || '').trim().toLowerCase();
-    const updatedUsers = usersInfo.map(u => norm(u.username) === norm(username) ? { ...u, role: newRole } : u);
-    setUsersInfo(updatedUsers);
-    localStorage.setItem('@MercadoriaAuth:users_list', JSON.stringify(updatedUsers));
+    const targetNorm = norm(username);
+
+    setUsersInfo(prev => prev.map(u => norm(u.username) === targetNorm ? normalizeUser({ ...u, role: newRole }) : u));
+
+    if (user && norm(user.username) === targetNorm) {
+      const updatedSession = normalizeUser({ ...user, role: newRole });
+      setUser(updatedSession);
+      if (localStorage.getItem('@MercadoriaAuth:user')) {
+        localStorage.setItem('@MercadoriaAuth:user', JSON.stringify(updatedSession));
+      } else if (sessionStorage.getItem('@MercadoriaAuth:user')) {
+        sessionStorage.setItem('@MercadoriaAuth:user', JSON.stringify(updatedSession));
+      }
+    }
 
     try {
-      supabase.from('users').update({ role: newRole }).eq('username', norm(username)).then();
+      supabase.from('users').update({ role: newRole }).eq('username', targetNorm).then().catch(() => {});
     } catch (e) {}
+
+    return { ok: true, error: null };
   };
 
   const changePassword = async (newPassword) => {
-    if (!user) return;
-    
-    try {
-      await supabase.from('users').update({ password: newPassword }).eq('uid', user.uid);
-    } catch (e) {}
+    if (!user) return { ok: false, error: 'Nenhum usuário autenticado.' };
+    const cleanPassword = typeof newPassword === 'string' ? newPassword.trim() : '';
+    if (cleanPassword.length < 6) {
+      return { ok: false, error: 'A nova senha deve ter pelo menos 6 caracteres.' };
+    }
 
-    const updatedUsers = usersInfo.map(u => u.uid === user.uid ? { ...u, password: newPassword } : u);
-    setUsersInfo(updatedUsers);
-    localStorage.setItem('@MercadoriaAuth:users_list', JSON.stringify(updatedUsers));
+    try {
+      const { error } = await supabase.from('users').update({ password: cleanPassword }).eq('uid', user.uid);
+      if (error) {
+        console.warn('Supabase changePassword warning:', error);
+      }
+    } catch (e) {
+      return { ok: false, error: e?.message || 'Erro ao atualizar senha.' };
+    }
+
+    setUsersInfo(prev => prev.map(u => u.uid === user.uid ? normalizeUser({ ...u, password: cleanPassword }) : u));
     
-    const updatedSession = { ...user, password: newPassword };
+    const updatedSession = normalizeUser({ ...user, password: cleanPassword });
     setUser(updatedSession);
     
     if (localStorage.getItem('@MercadoriaAuth:user')) {
@@ -245,26 +287,32 @@ export const AuthProvider = ({ children }) => {
     } else if (sessionStorage.getItem('@MercadoriaAuth:user')) {
       sessionStorage.setItem('@MercadoriaAuth:user', JSON.stringify(updatedSession));
     }
+
+    return { ok: true, error: null };
   };
 
   const deleteUser = async (target) => {
     const norm = (s) => (s || '').trim().toLowerCase();
     const targetNorm = norm(target);
 
+    const matchedUser = usersInfo.find(u => norm(u.username) === targetNorm || String(u.uid) === String(target));
+    const resolvedUsername = matchedUser ? norm(matchedUser.username) : targetNorm;
+
     // Save to deleted usernames list
-    const delSaved = localStorage.getItem('@MercadoriaAuth:deleted_usernames');
-    const delUsers = delSaved ? (JSON.parse(delSaved) || []) : [];
-    if (!delUsers.includes(targetNorm)) {
-      delUsers.push(targetNorm);
+    const delUsers = safeJsonParse(localStorage.getItem('@MercadoriaAuth:deleted_usernames'), [], true);
+    if (resolvedUsername && !delUsers.includes(resolvedUsername)) {
+      delUsers.push(resolvedUsername);
       localStorage.setItem('@MercadoriaAuth:deleted_usernames', JSON.stringify(delUsers));
     }
 
-    const updatedUsers = usersInfo.filter(u => norm(u.username) !== targetNorm && u.uid !== target);
-    setUsersInfo(updatedUsers);
-    localStorage.setItem('@MercadoriaAuth:users_list', JSON.stringify(updatedUsers));
+    setUsersInfo(prev => prev.filter(u => norm(u.username) !== resolvedUsername && String(u.uid) !== String(target)));
+
+    if (user && (norm(user.username) === resolvedUsername || String(user.uid) === String(target))) {
+      logout();
+    }
 
     try {
-      await supabase.from('users').delete().eq('username', targetNorm);
+      await supabase.from('users').delete().eq('username', resolvedUsername);
     } catch (e) {}
   };
 

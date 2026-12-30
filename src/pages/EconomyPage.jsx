@@ -1,26 +1,33 @@
 import React, { useState } from 'react';
 import Layout from '../components/Layout';
 import { useData } from '../context/DataContext';
-import { TrendingDown, Sparkles, ShoppingBag, Award, Calendar, Search, CheckCircle2, ArrowRight } from 'lucide-react';
+import { TrendingDown, Sparkles, ShoppingBag, Award } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
+import { formatBRL, smartSearch } from '../lib/formatters';
 
 export default function EconomyPage() {
-  const { economyHistory, supplierQuotes, purchases } = useData();
+  const { economyHistory } = useData();
   const [searchTerm, setSearchTerm] = useState('');
-  const [filterType, setFilterType] = useState('all'); // 'all' | 'inteligente' | 'pedido'
+  const [filterType, setFilterType] = useState('all'); // 'all' | 'inteligente'
+
+  const isIntelligentType = (item) => {
+    const t = item?.tipo || item?.origem;
+    return !t || t === 'Inteligente' || t === 'Lote';
+  };
 
   // Calculate totals
   const totalEconomia = (economyHistory || []).reduce((acc, curr) => acc + Number(curr.economiaTotal || curr.economia_bruta || 0), 0);
   const inteligenteEconomia = (economyHistory || [])
-    .filter(e => (e.tipo || e.origem) === 'Inteligente' || (e.tipo || e.origem) === 'Lote')
+    .filter(isIntelligentType)
     .reduce((acc, curr) => acc + Number(curr.economiaTotal || curr.economia_bruta || 0), 0);
 
   const filteredHistory = (economyHistory || []).filter(item => {
-    const matchSearch = (item.produto_nome || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-                        (item.fornecedor || item.fornecedor_vencedor || '').toLowerCase().includes(searchTerm.toLowerCase());
+    const pNome = item.produto_nome || item.produto || '';
+    const fNome = item.fornecedor || item.fornecedor_vencedor || '';
+    const matchSearch = smartSearch(pNome, searchTerm) || smartSearch(fNome, searchTerm);
     if (filterType === 'all') return matchSearch;
-    if (filterType === 'inteligente') return matchSearch && ((item.tipo || item.origem) === 'Inteligente');
+    if (filterType === 'inteligente') return matchSearch && isIntelligentType(item);
     return matchSearch;
   });
 
@@ -62,7 +69,7 @@ export default function EconomyPage() {
               </span>
             </div>
             <div style={{ fontSize: '2.4rem', fontWeight: 800, color: '#fff' }}>
-              R$ {totalEconomia.toFixed(2)}
+              {formatBRL(totalEconomia)}
             </div>
             <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.4rem' }}>
               Total economizado desde o início do sistema
@@ -80,7 +87,7 @@ export default function EconomyPage() {
               </span>
             </div>
             <div style={{ fontSize: '2.4rem', fontWeight: 800, color: '#fff' }}>
-              R$ {(inteligenteEconomia || totalEconomia).toFixed(2)}
+              {formatBRL(inteligenteEconomia)}
             </div>
             <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.4rem' }}>
               Economizado pela combinação de menores preços
@@ -138,11 +145,21 @@ export default function EconomyPage() {
               {filteredHistory.map((item, idx) => {
                 const pNome = item.produto_nome || item.produto || 'Produto';
                 const fNome = item.fornecedor || item.fornecedor_vencedor || 'Fornecedor';
-                const pPago = Number(item.valorMenor || item.preco_pago || 0);
-                const pMaior = Number(item.valorMaior || item.preco_maior || 0);
+                const pPago = Number(item.valorMenor ?? item.preco_pago ?? 0);
+                const pMaior = Number(item.preco_referencia ?? item.valorMaior ?? item.preco_maior ?? 0);
                 const qtd = Number(item.quantidade || 1);
                 const econ = Number(item.economiaTotal || item.economia_bruta || 0);
-                const dateStr = item.timestamp ? format(parseISO(item.timestamp), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR }) : 'Recentemente';
+                const rawDate = item.data || item.timestamp;
+                const dateStr = rawDate
+                  ? (() => {
+                      try {
+                        const parsed = parseISO(rawDate);
+                        return isNaN(parsed.getTime()) ? 'Recentemente' : format(parsed, "dd/MM/yyyy 'às' HH:mm", { locale: ptBR });
+                      } catch {
+                        return 'Recentemente';
+                      }
+                    })()
+                  : 'Recentemente';
 
                 return (
                   <div key={item.id || idx} style={{ background: 'rgba(0,0,0,0.2)', padding: '1rem 1.25rem', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
@@ -164,10 +181,10 @@ export default function EconomyPage() {
                       <div style={{ textAlign: 'right' }}>
                         <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Preço Pago vs Maior Orçado</div>
                         <div style={{ fontSize: '0.85rem', color: '#fff' }}>
-                          <span style={{ color: 'var(--status-green)', fontWeight: 'bold' }}>R$ {pPago.toFixed(2)}</span>
+                          <span style={{ color: 'var(--status-green)', fontWeight: 'bold' }}>{formatBRL(pPago)}</span>
                           {pMaior > pPago && (
                             <span style={{ color: 'var(--status-red)', textDecoration: 'line-through', marginLeft: '0.4rem', fontSize: '0.8rem' }}>
-                              R$ {pMaior.toFixed(2)}
+                              {formatBRL(pMaior)}
                             </span>
                           )}
                         </div>
@@ -176,7 +193,7 @@ export default function EconomyPage() {
                       <div style={{ background: 'rgba(16,185,129,0.15)', border: '1px solid var(--status-green)', padding: '0.5rem 1rem', borderRadius: '8px', textAlign: 'right' }}>
                         <div style={{ fontSize: '0.7rem', color: 'var(--status-green)', fontWeight: 'bold', textTransform: 'uppercase' }}>Economizado</div>
                         <div style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--status-green)' }}>
-                          + R$ {econ.toFixed(2)}
+                          + {formatBRL(econ)}
                         </div>
                       </div>
 

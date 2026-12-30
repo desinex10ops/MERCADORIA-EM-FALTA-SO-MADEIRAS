@@ -1,15 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import Layout from '../components/Layout';
 import { useData } from '../context/DataContext';
-import { useAuth } from '../context/AuthContext';
 import { Bell, Sparkles, Clock, CheckCircle2, Eye, EyeOff, CheckCheck } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
 export default function NotificationsPage() {
   const { records, readNotificationIds, markAllNotificationsAsRead, toggleNotificationRead } = useData();
-  const { user } = useAuth();
   const [searchTerm, setSearchTerm] = useState('');
+
+  const getSafeTimestamp = (record) => {
+    const raw = record.data_atualizacao || record.data_criacao;
+    if (!raw) return 0;
+    const t = new Date(raw).getTime();
+    return Number.isFinite(t) ? t : 0;
+  };
 
   const arrivedNotifications = records.filter(r => {
     if (!r.chegou) return false;
@@ -19,15 +24,9 @@ export default function NotificationsPage() {
     return (r.produto_nome || '').toLowerCase().includes(term) ||
            (r.vendedor_nome || '').toLowerCase().includes(term) ||
            (r.setor || '').toLowerCase().includes(term);
-  }).sort((a, b) => new Date(b.data_atualizacao || b.data_criacao) - new Date(a.data_atualizacao || a.data_criacao));
+  }).sort((a, b) => getSafeTimestamp(b) - getSafeTimestamp(a));
 
-  // Automatically mark all notifications as read upon opening page
-  useEffect(() => {
-    if (arrivedNotifications.length > 0) {
-      const ids = arrivedNotifications.map(r => r.id);
-      markAllNotificationsAsRead(ids);
-    }
-  }, [records]);
+  const readIdSet = new Set((readNotificationIds || []).map(id => String(id)));
 
   const handleMarkAllRead = () => {
     const ids = arrivedNotifications.map(r => r.id);
@@ -86,8 +85,9 @@ export default function NotificationsPage() {
           ) : (
             <div style={{ display: 'grid', gap: '1.25rem' }}>
               {arrivedNotifications.map(record => {
-                const dateStr = record.data_atualizacao ? (() => { try { const parsed = parseISO(record.data_atualizacao); return isNaN(parsed.getTime()) ? 'Recentemente' : format(parsed, "dd/MM/yyyy 'às' HH:mm", { locale: ptBR }); } catch { return 'Recentemente'; } })() : 'Recentemente';
-                const isRead = (readNotificationIds || []).includes(record.id);
+                const rawDate = record.data_atualizacao || record.data_criacao;
+                const dateStr = rawDate ? (() => { try { const parsed = parseISO(rawDate); return isNaN(parsed.getTime()) ? 'Recentemente' : format(parsed, "dd/MM/yyyy 'às' HH:mm", { locale: ptBR }); } catch { return 'Recentemente'; } })() : 'Recentemente';
+                const isRead = readIdSet.has(String(record.id));
 
                 return (
                   <div 
@@ -100,7 +100,7 @@ export default function NotificationsPage() {
                       borderRadius: 'var(--radius-md)', 
                       border: isRead ? '1px solid var(--border-color)' : '2px solid var(--status-green)', 
                       display: 'flex', 
-                      justify: 'space-between', 
+                      justifyContent: 'space-between', 
                       alignItems: 'center', 
                       flexWrap: 'wrap', 
                       gap: '1.25rem',

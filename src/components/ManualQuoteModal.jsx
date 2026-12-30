@@ -1,14 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { X, FileSpreadsheet, Save, Loader2, Plus, Trash2, CheckCircle2 } from 'lucide-react';
-
-const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
-
-const parsePrice = (raw) => {
-  if (raw === '' || raw === null || raw === undefined) return null;
-  const cleaned = String(raw).trim().replace(/\s+/g, '').replace('R$', '').replace(',', '.');
-  const num = Number(cleaned);
-  return !Number.isNaN(num) && num > 0 ? num : null;
-};
+import { parsePrice, formatBRL } from '../lib/formatters';
 
 export default function ManualQuoteModal({
   isOpen,
@@ -17,7 +9,6 @@ export default function ManualQuoteModal({
   suppliers = [],
   storeName = 'Só Madeiras',
   onSaveQuote,
-  onSaveSupplierContact
 }) {
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
   const [supplierName, setSupplierName] = useState('');
@@ -26,14 +17,48 @@ export default function ManualQuoteModal({
   const [deliveryDate, setDeliveryDate] = useState('');
   const [paymentTerms, setPaymentTerms] = useState('');
   const [minOrderValue, setMinOrderValue] = useState('');
-  const [saveToAgenda, setSaveToAgenda] = useState(true);
   const [prices, setPrices] = useState({});
   const [unavailable, setUnavailable] = useState({});
   const [extraItems, setExtraItems] = useState([]);
   const [newExtraName, setNewExtraName] = useState('');
   const [newExtraPrice, setNewExtraPrice] = useState('');
+  const [newExtraQty, setNewExtraQty] = useState('10');
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const resetForm = useCallback(() => {
+    setSelectedSupplierId('');
+    setSupplierName('');
+    setRepresentativeName('');
+    setSupplierPhone('');
+    setDeliveryDate('');
+    setPaymentTerms('');
+    setMinOrderValue('');
+    setPrices({});
+    setUnavailable({});
+    setExtraItems([]);
+    setNewExtraName('');
+    setNewExtraPrice('');
+    setNewExtraQty('10');
+    setErrorMsg('');
+  }, []);
+
+  const handleClose = useCallback(() => {
+    if (isSaving) return;
+    resetForm();
+    onClose();
+  }, [isSaving, resetForm, onClose]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        handleClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, handleClose]);
 
   const rows = useMemo(() => {
     const base = activeRecords.map((r) => ({
@@ -78,16 +103,30 @@ export default function ManualQuoteModal({
 
   const handleAddExtraItem = () => {
     if (!newExtraName.trim()) return;
+    const parsedQty = parseInt(newExtraQty, 10);
+    const qty = Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 10;
     const id = `manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     setExtraItems((prev) => [
       ...prev,
-      { id, produto_nome: newExtraName.trim().toUpperCase(), setor: 'Geral', quantidade: 10 }
+      { id, produto_nome: newExtraName.trim().toUpperCase(), setor: 'Geral', quantidade: qty }
     ]);
     if (newExtraPrice.trim()) {
       setPrices((prev) => ({ ...prev, [id]: newExtraPrice.trim() }));
     }
     setNewExtraName('');
     setNewExtraPrice('');
+    setNewExtraQty('10');
+  };
+
+  const handleUpdateExtraQty = (id, rawQty) => {
+    const parsed = parseInt(rawQty, 10);
+    setExtraItems((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? { ...item, quantidade: rawQty === '' ? '' : (Number.isFinite(parsed) && parsed > 0 ? parsed : 1) }
+          : item
+      )
+    );
   };
 
   const handleRemoveExtra = (id) => {
@@ -97,6 +136,22 @@ export default function ManualQuoteModal({
       delete next[id];
       return next;
     });
+    setUnavailable((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const handleToggleUnavailable = (id, checked) => {
+    setUnavailable((prev) => ({ ...prev, [id]: checked }));
+    if (checked) {
+      setPrices((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -108,21 +163,50 @@ export default function ManualQuoteModal({
       return;
     }
 
+    const trimmedMinOrder = minOrderValue.trim();
+    const parsedMinOrder = trimmedMinOrder ? parsePrice(trimmedMinOrder) : 0;
+    if (trimmedMinOrder && parsedMinOrder === null) {
+      setErrorMsg('O valor de Pedido Mínimo informado é inválido.');
+      return;
+    }
+
+    const invalidProducts = [];
     const quoteItems = rows
       .map((row) => {
         const isUnavail = Boolean(unavailable[row.id]);
-        const price = isUnavail ? null : parsePrice(prices[row.id]);
-        if (!isUnavail && price === null) return null;
+        if (isUnavail) {
+          return {
+            id: row.id,
+            produto_nome: row.produto_nome,
+            setor: row.setor || 'Geral',
+            quantidade: Number(row.quantidade) > 0 ? Number(row.quantidade) : 10,
+            price: null,
+            indisponivel: true
+          };
+        }
+        const rawPrice = prices[row.id];
+        const hasText = rawPrice !== undefined && rawPrice !== null && String(rawPrice).trim() !== '';
+        if (!hasText) return null;
+        const price = parsePrice(rawPrice);
+        if (price === null) {
+          invalidProducts.push(row.produto_nome);
+          return null;
+        }
         return {
           id: row.id,
           produto_nome: row.produto_nome,
           setor: row.setor || 'Geral',
-          quantidade: Number(row.quantidade || 10),
+          quantidade: Number(row.quantidade) > 0 ? Number(row.quantidade) : 10,
           price,
-          indisponivel: isUnavail
+          indisponivel: false
         };
       })
       .filter(Boolean);
+
+    if (invalidProducts.length > 0) {
+      setErrorMsg(`Preço inválido em: ${invalidProducts.join(', ')}. Use valores positivos como 12,50 ou 1.234,56.`);
+      return;
+    }
 
     if (quoteItems.length === 0) {
       setErrorMsg('Preencha o valor de pelo menos 1 produto (ou marque como indisponível).');
@@ -136,8 +220,8 @@ export default function ManualQuoteModal({
       representativeName: representativeName.trim().toUpperCase(),
       supplierPhone: supplierPhone.trim(),
       deliveryDate: deliveryDate || null,
-      paymentTerms: paymentTerms.trim(),
-      minOrderValue: parsePrice(minOrderValue) || 0,
+      paymentTerms: paymentTerms.trim().toUpperCase(),
+      minOrderValue: parsedMinOrder || 0,
       items: quoteItems,
       totalValue: Math.round(totalEstimate * 100) / 100,
       timestamp: new Date().toISOString(),
@@ -146,30 +230,20 @@ export default function ManualQuoteModal({
 
     setIsSaving(true);
     try {
-      if (saveToAgenda && onSaveSupplierContact) {
-        await onSaveSupplierContact({
-          nome: quoteData.supplierName,
-          representante: quoteData.representativeName || 'REPRESENTANTE',
-          telefone: quoteData.supplierPhone
-        });
-      }
-
       const result = await onSaveQuote(quoteData);
-      if (result && result.ok === false) {
-        setErrorMsg('Não foi possível salvar no servidor agora. Verifique a conexão e tente novamente.');
+      if ((result && result.ok === false) || result?.error) {
+        const detail = typeof result?.error === 'string'
+          ? result.error
+          : (result?.error?.message || '');
+        setErrorMsg(
+          detail
+            ? `Não foi possível salvar no servidor: ${detail}`
+            : 'Não foi possível salvar no servidor agora. Verifique a conexão e tente novamente.'
+        );
         return;
       }
 
-      setPrices({});
-      setUnavailable({});
-      setExtraItems([]);
-      setSelectedSupplierId('');
-      setSupplierName('');
-      setRepresentativeName('');
-      setSupplierPhone('');
-      setDeliveryDate('');
-      setPaymentTerms('');
-      setMinOrderValue('');
+      resetForm();
       onClose();
     } catch (err) {
       setErrorMsg(err?.message || 'Erro ao salvar cotação manual.');
@@ -180,6 +254,9 @@ export default function ManualQuoteModal({
 
   return (
     <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleClose();
+      }}
       style={{
         position: 'fixed',
         inset: 0,
@@ -193,6 +270,7 @@ export default function ManualQuoteModal({
     >
       <div
         className="glass-panel"
+        onClick={(e) => e.stopPropagation()}
         style={{
           width: '100%',
           maxWidth: '900px',
@@ -205,7 +283,9 @@ export default function ManualQuoteModal({
       >
         <button
           type="button"
-          onClick={onClose}
+          onClick={handleClose}
+          disabled={isSaving}
+          aria-label="Fechar modal"
           style={{
             position: 'absolute',
             top: '14px',
@@ -213,7 +293,7 @@ export default function ManualQuoteModal({
             background: 'transparent',
             border: 'none',
             color: 'var(--text-secondary)',
-            cursor: 'pointer'
+            cursor: isSaving ? 'not-allowed' : 'pointer'
           }}
         >
           <X size={22} />
@@ -317,7 +397,7 @@ export default function ManualQuoteModal({
                 type="text"
                 placeholder="EX: 30/60 DDL"
                 value={paymentTerms}
-                onChange={(e) => setPaymentTerms(e.target.value)}
+                onChange={(e) => setPaymentTerms(e.target.value.toUpperCase())}
                 style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: '#fff' }}
               />
             </div>
@@ -328,6 +408,7 @@ export default function ManualQuoteModal({
               </label>
               <input
                 type="text"
+                inputMode="decimal"
                 placeholder="EX: 300,00"
                 value={minOrderValue}
                 onChange={(e) => setMinOrderValue(e.target.value)}
@@ -336,22 +417,13 @@ export default function ManualQuoteModal({
             </div>
           </div>
 
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', color: 'var(--text-secondary)', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={saveToAgenda}
-              onChange={(e) => setSaveToAgenda(e.target.checked)}
-              style={{ accentColor: 'var(--status-green)' }}
-            />
-            Salvar/atualizar este representante na Agenda automaticamente
-          </label>
-
           {/* Fast price input table */}
           <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
               <thead>
                 <tr style={{ background: 'rgba(255,255,255,0.04)', borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)', textAlign: 'left' }}>
                   <th style={{ padding: '0.65rem 0.75rem' }}>Produto</th>
+                  <th style={{ padding: '0.65rem', width: '96px', textAlign: 'center' }}>Qtd</th>
                   <th style={{ padding: '0.65rem', width: '150px', textAlign: 'right' }}>Valor Unit. (R$)</th>
                   <th style={{ padding: '0.65rem', width: '120px', textAlign: 'center' }}>Indisponível</th>
                   <th style={{ padding: '0.65rem', width: '48px' }} />
@@ -360,7 +432,7 @@ export default function ManualQuoteModal({
               <tbody>
                 {rows.length === 0 ? (
                   <tr>
-                    <td colSpan={4} style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                    <td colSpan={5} style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
                       Nenhum item na lista de falta. Adicione produtos extras abaixo.
                     </td>
                   </tr>
@@ -372,6 +444,29 @@ export default function ManualQuoteModal({
                       <tr key={row.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
                         <td style={{ padding: '0.55rem 0.75rem', color: '#fff', fontWeight: 500 }}>
                           {row.produto_nome}
+                        </td>
+                        <td style={{ padding: '0.45rem 0.65rem', textAlign: 'center' }}>
+                          {isExtra ? (
+                            <input
+                              type="number"
+                              min="1"
+                              value={row.quantidade}
+                              onChange={(e) => handleUpdateExtraQty(row.id, e.target.value)}
+                              aria-label={`Quantidade de ${row.produto_nome}`}
+                              style={{
+                                width: '70px',
+                                padding: '0.4rem 0.4rem',
+                                textAlign: 'center',
+                                borderRadius: 'var(--radius-sm)',
+                                background: 'var(--input-bg)',
+                                border: '1px solid var(--border-color)',
+                                color: '#fff',
+                                fontWeight: 600
+                              }}
+                            />
+                          ) : (
+                            <span style={{ color: 'var(--text-secondary)' }}>{row.quantidade}</span>
+                          )}
                         </td>
                         <td style={{ padding: '0.45rem 0.65rem', textAlign: 'right' }}>
                           <input
@@ -397,9 +492,7 @@ export default function ManualQuoteModal({
                           <input
                             type="checkbox"
                             checked={isUnavail}
-                            onChange={(e) =>
-                              setUnavailable((prev) => ({ ...prev, [row.id]: e.target.checked }))
-                            }
+                            onChange={(e) => handleToggleUnavailable(row.id, e.target.checked)}
                             style={{ accentColor: 'var(--status-red)', cursor: 'pointer', width: '16px', height: '16px' }}
                           />
                         </td>
@@ -433,6 +526,14 @@ export default function ManualQuoteModal({
               style={{ flex: '1 1 240px', padding: '0.55rem 0.75rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: '#fff' }}
             />
             <input
+              type="number"
+              min="1"
+              placeholder="Qtd"
+              value={newExtraQty}
+              onChange={(e) => setNewExtraQty(e.target.value)}
+              style={{ width: '80px', padding: '0.55rem 0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: '#fff' }}
+            />
+            <input
               type="text"
               inputMode="decimal"
               placeholder="Preço (R$)"
@@ -462,15 +563,16 @@ export default function ManualQuoteModal({
                 <CheckCircle2 size={16} color="var(--status-green)" /> {filledCount} item(ns) preenchido(s)
               </span>
               <span>
-                Estimativa: <strong style={{ color: 'var(--status-green)' }}>{brl.format(totalEstimate)}</strong>
+                Estimativa: <strong style={{ color: 'var(--status-green)' }}>{formatBRL(totalEstimate)}</strong>
               </span>
             </div>
 
             <div style={{ display: 'flex', gap: '0.6rem' }}>
               <button
                 type="button"
-                onClick={onClose}
-                style={{ padding: '0.75rem 1.2rem', borderRadius: 'var(--radius-sm)', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-secondary)', cursor: 'pointer' }}
+                onClick={handleClose}
+                disabled={isSaving}
+                style={{ padding: '0.75rem 1.2rem', borderRadius: 'var(--radius-sm)', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-secondary)', cursor: isSaving ? 'not-allowed' : 'pointer' }}
               >
                 Cancelar
               </button>

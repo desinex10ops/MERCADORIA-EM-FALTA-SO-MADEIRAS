@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { v4 as uuidv4 } from 'uuid';
 import { correctSpellingAndUppercase } from '../lib/spellChecker';
+import { safeJsonParse } from '../lib/formatters';
 
 const DataContext = createContext();
 
@@ -43,24 +44,35 @@ const safeLocalStorageSet = (key, value) => {
   try {
     const stringified = typeof value === 'string' ? value : JSON.stringify(value);
     localStorage.setItem(key, stringified);
+    return true;
   } catch (err) {
     console.warn(`LocalStorage write warning for ${key}:`, err);
-    try {
-      if (Array.isArray(value)) {
+    if (key === '@MercadoriaData:records' && Array.isArray(value)) {
+      try {
         const cleaned = value.map(item => {
           if (item && typeof item === 'object' && item.foto) {
             const { foto, ...rest } = item;
             return rest;
           }
           return item;
-        }).slice(0, 100);
+        });
         localStorage.setItem(key, JSON.stringify(cleaned));
+        console.warn(`LocalStorage quota recovery: stripped photos from ${key}`);
+        return true;
+      } catch (e) {
+        console.error(`LocalStorage quota recovery failed for ${key}:`, e);
+        return false;
       }
-    } catch (e) {
-      console.error('LocalStorage write failed:', e);
     }
+    return false;
   }
 };
+
+const DEMO_SUPPLIER_NAMES = new Set([
+  'atacadão madeiras (teste)',
+  'distribuidora estância (teste)',
+  'mega fornecimentos (teste)'
+]);
 
 const defaultProductsList = [];
 const defaultRecordsList = [];
@@ -68,80 +80,40 @@ const defaultPurchasesList = [];
 
 export const DataProvider = ({ children }) => {
   const [records, setRecords] = useState(() => {
-    const storedRecords = localStorage.getItem('@MercadoriaData:records');
-    if (storedRecords) {
-      try {
-        const parsed = JSON.parse(storedRecords);
-        if (Array.isArray(parsed)) {
-          return parsed.map(enrichRecordWithStore);
-        }
-      } catch {}
-    }
-    return [];
+    const parsed = safeJsonParse(localStorage.getItem('@MercadoriaData:records'), [], true);
+    return parsed.map(enrichRecordWithStore);
   });
-  const [purchases, setPurchases] = useState(() => {
-    const storedPurchases = localStorage.getItem('@MercadoriaData:purchases');
-    if (storedPurchases) {
-      try {
-        const parsed = JSON.parse(storedPurchases);
-        if (Array.isArray(parsed)) return parsed;
-      } catch {}
-    }
-    return [];
-  });
-  const [products, setProducts] = useState(() => {
-    const storedProducts = localStorage.getItem('@MercadoriaData:products');
-    if (storedProducts) {
-      try {
-        const parsed = JSON.parse(storedProducts);
-        if (Array.isArray(parsed)) return parsed;
-      } catch {}
-    }
-    return [];
-  });
-  const [deletedSupplierIds, setDeletedSupplierIds] = useState(() => {
-    const saved = localStorage.getItem('@MercadoriaData:deleted_supplier_ids');
-    if (saved) {
-      try { return JSON.parse(saved); } catch (e) {}
-    }
-    return [];
-  });
+  const [purchases, setPurchases] = useState(() =>
+    safeJsonParse(localStorage.getItem('@MercadoriaData:purchases'), [], true)
+  );
+  const [products, setProducts] = useState(() =>
+    safeJsonParse(localStorage.getItem('@MercadoriaData:products'), [], true)
+  );
+  const [deletedSupplierIds, setDeletedSupplierIds] = useState(() =>
+    safeJsonParse(localStorage.getItem('@MercadoriaData:deleted_supplier_ids'), [], true)
+  );
 
   const [suppliers, setSuppliers] = useState(() => {
-    const saved = localStorage.getItem('@MercadoriaData:suppliers');
-    const delSaved = localStorage.getItem('@MercadoriaData:deleted_supplier_ids');
-    const delList = delSaved ? (JSON.parse(delSaved) || []) : [];
-
-    let baseList = defaultSuppliersList;
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) baseList = parsed;
-      } catch (e) {}
-    }
-    return baseList.filter(s => !delList.includes(s.id) && !delList.includes((s.nome || '').toLowerCase().trim()));
+    const delList = safeJsonParse(localStorage.getItem('@MercadoriaData:deleted_supplier_ids'), [], true);
+    const parsed = safeJsonParse(localStorage.getItem('@MercadoriaData:suppliers'), null, true);
+    const baseList = parsed || defaultSuppliersList;
+    return baseList.filter(s => s && !delList.includes(s.id) && !delList.includes(String(s.id)) && !delList.includes((s.nome || '').toLowerCase().trim()));
   });
   const [supplierQuotes, setSupplierQuotes] = useState([]);
   const [economyHistory, setEconomyHistory] = useState([]);
   const [appSettings, setAppSettings] = useState(() => {
-    const saved = localStorage.getItem('@MercadoriaData:settings');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') {
-          return { removeFromShortageWhen: 'chegou', ...parsed };
-        }
-      } catch (e) {}
+    const parsed = safeJsonParse(localStorage.getItem('@MercadoriaData:settings'), null);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { removeFromShortageWhen: 'chegou', ...parsed };
     }
     return { removeFromShortageWhen: 'chegou' };
   });
 
   const updateAppSettings = (patch) => {
-    setAppSettings(prev => {
-      const next = { ...prev, ...patch };
-      safeLocalStorageSet('@MercadoriaData:settings', next);
-      return next;
-    });
+    const next = { ...appSettings, ...patch };
+    const ok = safeLocalStorageSet('@MercadoriaData:settings', next);
+    setAppSettings(next);
+    return { ok };
   };
 
   const isItemRemovedFromShortage = (record) => {
@@ -153,76 +125,57 @@ export const DataProvider = ({ children }) => {
   };
 
   const [readNotificationIds, setReadNotificationIds] = useState(() => {
-    const saved = localStorage.getItem('@MercadoriaData:read_notifications');
-    if (saved) {
-      try { return JSON.parse(saved); } catch (e) {}
-    }
-    return [];
+    const parsed = safeJsonParse(localStorage.getItem('@MercadoriaData:read_notifications'), [], true);
+    return parsed.map(id => String(id));
   });
   const [loading, setLoading] = useState(true);
 
   // Load records, quotes and economy from local storage and Supabase
   useEffect(() => {
-    const storedRecords = localStorage.getItem('@MercadoriaData:records');
+    const storedRecords = safeJsonParse(localStorage.getItem('@MercadoriaData:records'), null, true);
     if (storedRecords) {
-      try { setRecords(JSON.parse(storedRecords)); } catch {}
+      setRecords(storedRecords.map(enrichRecordWithStore));
     }
 
-    const storedPurchases = localStorage.getItem('@MercadoriaData:purchases');
+    const storedPurchases = safeJsonParse(localStorage.getItem('@MercadoriaData:purchases'), null, true);
     if (storedPurchases) {
-      try {
-        const parsed = JSON.parse(storedPurchases);
-        if (Array.isArray(parsed)) setPurchases(parsed);
-      } catch (e) {
-        console.warn('Corrupt purchases JSON in localStorage:', e);
-      }
+      setPurchases(storedPurchases);
     }
 
-    const storedQuotes = localStorage.getItem('@MercadoriaData:supplier_quotes');
+    const storedQuotes = safeJsonParse(localStorage.getItem('@MercadoriaData:supplier_quotes'), null, true);
     if (storedQuotes) {
-      try {
-        const parsed = JSON.parse(storedQuotes);
-        const isFakeDemoQuote = (q) => {
-          const linkId = String(q?.quoteLinkId || q?.quote_link_id || '');
-          const supName = String(q?.supplierName || q?.supplier_name || '').toUpperCase();
-          return linkId.startsWith('quote_demo_') || supName.endsWith('(TESTE)');
-        };
-        const cleanedQuotes = (Array.isArray(parsed) ? parsed : []).map(normalizeQuote).filter(q => !isFakeDemoQuote(q));
-        if (Array.isArray(parsed) && cleanedQuotes.length !== parsed.length) {
-          safeLocalStorageSet('@MercadoriaData:supplier_quotes', cleanedQuotes);
-        }
-        setSupplierQuotes(cleanedQuotes);
-      } catch {}
-    }
-
-    // Remove only exact temporary test suppliers created by demo quotes
-    const demoSupplierNames = new Set([
-      'atacadão madeiras (teste)',
-      'distribuidora estância (teste)',
-      'mega fornecimentos (teste)'
-    ]);
-    const storedSuppliersForCleanup = localStorage.getItem('@MercadoriaData:suppliers');
-    if (storedSuppliersForCleanup) {
-      try {
-        const parsedSup = JSON.parse(storedSuppliersForCleanup);
-        if (Array.isArray(parsedSup)) {
-          const cleanedSup = parsedSup.filter(s => !demoSupplierNames.has(String(s?.nome || '').toLowerCase().trim()));
-          if (cleanedSup.length !== parsedSup.length) {
-            safeLocalStorageSet('@MercadoriaData:suppliers', cleanedSup);
-            setSuppliers(cleanedSup);
-          }
-        }
-      } catch {}
-    }
-
-    const storedEconomy = localStorage.getItem('@MercadoriaData:economy_history');
-    if (storedEconomy) {
-      try {
-        const parsed = JSON.parse(storedEconomy);
-        if (Array.isArray(parsed)) setEconomyHistory(parsed);
-      } catch (e) {
-        console.warn('Corrupt economy_history JSON in localStorage:', e);
+      const isFakeDemoQuote = (q) => {
+        const linkId = String(q?.quoteLinkId || q?.quote_link_id || '');
+        const supName = String(q?.supplierName || q?.supplier_name || '').toLowerCase().trim();
+        return linkId.startsWith('quote_demo_') || DEMO_SUPPLIER_NAMES.has(supName);
+      };
+      const cleanedQuotes = storedQuotes.map(normalizeQuote).filter(q => !isFakeDemoQuote(q));
+      if (cleanedQuotes.length !== storedQuotes.length) {
+        safeLocalStorageSet('@MercadoriaData:supplier_quotes', cleanedQuotes);
       }
+      setSupplierQuotes(cleanedQuotes);
+    }
+
+    // Remove only exact temporary test suppliers created by demo quotes, preserving deletedSupplierIds filter
+    const storedSuppliersForCleanup = safeJsonParse(localStorage.getItem('@MercadoriaData:suppliers'), null, true);
+    if (storedSuppliersForCleanup) {
+      const delList = safeJsonParse(localStorage.getItem('@MercadoriaData:deleted_supplier_ids'), [], true);
+      const cleanedSup = storedSuppliersForCleanup.filter(s => {
+        if (!s) return false;
+        const supName = String(s.nome || '').toLowerCase().trim();
+        if (DEMO_SUPPLIER_NAMES.has(supName)) return false;
+        if (delList.includes(s.id) || delList.includes(String(s.id)) || delList.includes(supName)) return false;
+        return true;
+      });
+      if (cleanedSup.length !== storedSuppliersForCleanup.length) {
+        safeLocalStorageSet('@MercadoriaData:suppliers', cleanedSup);
+        setSuppliers(cleanedSup);
+      }
+    }
+
+    const storedEconomy = safeJsonParse(localStorage.getItem('@MercadoriaData:economy_history'), null, true);
+    if (storedEconomy) {
+      setEconomyHistory(storedEconomy);
     }
 
     const fetchData = async () => {
@@ -264,10 +217,14 @@ export const DataProvider = ({ children }) => {
         if (localProducts && localProducts.length > 0) {
           setProducts(prev => {
             const map = new Map();
-            localProducts.forEach(p => map.set(p.nome.toLowerCase().trim(), p));
+            localProducts.forEach(p => {
+              const key = String(p?.nome || '').toLowerCase().trim();
+              if (key) map.set(key, p);
+            });
             prev.forEach(p => {
-              if (!map.has(p.nome.toLowerCase().trim())) {
-                map.set(p.nome.toLowerCase().trim(), p);
+              const key = String(p?.nome || '').toLowerCase().trim();
+              if (key && !map.has(key)) {
+                map.set(key, p);
               }
             });
             const merged = Array.from(map.values());
@@ -276,19 +233,13 @@ export const DataProvider = ({ children }) => {
           });
         }
         if (localSuppliers) {
-          let delList = [];
-          try {
-            const delSaved = localStorage.getItem('@MercadoriaData:deleted_supplier_ids');
-            delList = delSaved ? (JSON.parse(delSaved) || []) : [];
-          } catch (e) {
-            delList = [];
-          }
-          const isDeleted = (s) => delList.includes(s.id) || delList.includes((s.nome || '').toLowerCase().trim());
+          const delList = safeJsonParse(localStorage.getItem('@MercadoriaData:deleted_supplier_ids'), [], true);
+          const isDeleted = (s) => !s || delList.includes(s.id) || delList.includes(String(s.id)) || delList.includes(String(s.nome || '').toLowerCase().trim());
 
           setSuppliers(prev => {
-            const norm = (str) => (str || '').toLowerCase().trim();
+            const norm = (str) => String(str || '').toLowerCase().trim();
             const merged = localSuppliers.filter(s => !isDeleted(s)).map(dbSup => {
-              const localMatch = prev.find(p => String(p.id) === String(dbSup.id) || norm(p.nome) === norm(dbSup.nome));
+              const localMatch = prev.find(p => String(p.id) === String(dbSup.id) || (norm(p.nome) && norm(p.nome) === norm(dbSup.nome)));
               return localMatch ? {
                 ...localMatch,
                 ...dbSup,
@@ -301,7 +252,7 @@ export const DataProvider = ({ children }) => {
 
             prev.forEach(localSup => {
               if (isDeleted(localSup)) return;
-              const exists = merged.some(m => String(m.id) === String(localSup.id) || norm(m.nome) === norm(localSup.nome));
+              const exists = merged.some(m => String(m.id) === String(localSup.id) || (norm(m.nome) && norm(m.nome) === norm(localSup.nome)));
               if (!exists) {
                 merged.push(localSup);
               }
@@ -332,38 +283,58 @@ export const DataProvider = ({ children }) => {
     };
 
     fetchData();
-    const timer = setTimeout(() => setLoading(false), 1500);
+    const timeoutId = setTimeout(() => setLoading(false), 1500);
 
     // Supabase Real-time Subscriptions!
     const channel = supabase.channel('schema-db-changes')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'records' }, (payload) => {
         if (payload.eventType === 'INSERT') {
-          setRecords(prev => {
-            if (prev.find(r => r.id === payload.new.id)) return prev;
-            return [payload.new, ...prev];
+          const incoming = enrichRecordWithStore(payload.new);
+          saveRecords(prev => {
+            if (prev.find(r => String(r.id) === String(incoming.id))) return prev;
+            return [incoming, ...prev];
           });
         } else if (payload.eventType === 'UPDATE') {
-          setRecords(prev => prev.map(r => r.id === payload.new.id ? payload.new : r));
+          saveRecords(prev => prev.map(r =>
+            String(r.id) === String(payload.new.id)
+              ? enrichRecordWithStore({ ...r, ...payload.new, loja: payload.new.loja || r.loja })
+              : r
+          ));
         } else if (payload.eventType === 'DELETE') {
-          setRecords(prev => prev.filter(r => r.id !== payload.old.id));
+          saveRecords(prev => prev.filter(r => String(r.id) !== String(payload.old.id)));
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, (payload) => {
         if (payload.eventType === 'INSERT') {
+          const incomingName = String(payload.new?.nome || '').toLowerCase().trim();
           saveProducts(prev => {
-            if (prev.find(p => p.id === payload.new.id || p.nome.toLowerCase() === payload.new.nome.toLowerCase())) return prev;
+            if (prev.find(p => String(p.id) === String(payload.new.id) || (incomingName && String(p?.nome || '').toLowerCase().trim() === incomingName))) return prev;
             return [payload.new, ...prev];
           });
         } else if (payload.eventType === 'UPDATE') {
-          saveProducts(prev => prev.map(r => r.id === payload.new.id ? payload.new : r));
+          saveProducts(prev => prev.map(p => String(p.id) === String(payload.new.id) ? { ...p, ...payload.new } : p));
+        } else if (payload.eventType === 'DELETE') {
+          saveProducts(prev => prev.filter(p => String(p.id) !== String(payload.old.id)));
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers' }, (payload) => {
+        const delList = safeJsonParse(localStorage.getItem('@MercadoriaData:deleted_supplier_ids'), [], true);
+        const isSupDeleted = (s) => !s || delList.includes(s.id) || delList.includes(String(s.id)) || delList.includes(String(s.nome || '').toLowerCase().trim());
+
         if (payload.eventType === 'INSERT') {
-          setSuppliers(prev => {
-            if (prev.find(s => s.id === payload.new.id)) return prev;
-            return [...prev, payload.new].sort((a, b) => a.nome.localeCompare(b.nome));
+          if (isSupDeleted(payload.new)) return;
+          saveSuppliers(prev => {
+            if (prev.find(s => String(s.id) === String(payload.new.id))) return prev;
+            return [...prev, payload.new].sort((a, b) => String(a?.nome || '').localeCompare(String(b?.nome || '')));
           });
+        } else if (payload.eventType === 'UPDATE') {
+          if (isSupDeleted(payload.new)) return;
+          saveSuppliers(prev => prev
+            .map(s => String(s.id) === String(payload.new.id) ? { ...s, ...payload.new } : s)
+            .sort((a, b) => String(a?.nome || '').localeCompare(String(b?.nome || '')))
+          );
+        } else if (payload.eventType === 'DELETE') {
+          saveSuppliers(prev => prev.filter(s => String(s.id) !== String(payload.old.id)));
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'supplier_quotes' }, (payload) => {
@@ -374,8 +345,19 @@ export const DataProvider = ({ children }) => {
             return [incoming, ...prev];
           });
         } else if (payload.eventType === 'UPDATE') {
-          const updated = normalizeQuote(payload.new);
-          saveSupplierQuotes(prev => prev.map(q => String(q.id) === String(updated.id) ? updated : q));
+          const incoming = normalizeQuote(payload.new);
+          saveSupplierQuotes(prev => prev.map(q => {
+            if (String(q.id) !== String(incoming.id)) return q;
+            return {
+              ...q,
+              ...incoming,
+              representativeName: incoming.representativeName || q.representativeName || '',
+              paymentTerms: incoming.paymentTerms || q.paymentTerms || '',
+              minOrderValue: incoming.minOrderValue !== '' && incoming.minOrderValue !== null && incoming.minOrderValue !== undefined
+                ? incoming.minOrderValue
+                : (q.minOrderValue ?? '')
+            };
+          }));
         } else if (payload.eventType === 'DELETE') {
           saveSupplierQuotes(prev => prev.filter(q => String(q.id) !== String(payload.old.id)));
         }
@@ -383,6 +365,7 @@ export const DataProvider = ({ children }) => {
       .subscribe();
 
     return () => {
+      clearTimeout(timeoutId);
       supabase.removeChannel(channel);
     };
   }, []);
@@ -403,6 +386,14 @@ export const DataProvider = ({ children }) => {
     });
   };
 
+  const saveSuppliers = (updateFn) => {
+    setSuppliers(prev => {
+      const next = typeof updateFn === 'function' ? updateFn(prev) : updateFn;
+      safeLocalStorageSet('@MercadoriaData:suppliers', next);
+      return next;
+    });
+  };
+
   const saveSupplierQuotes = (updateFn) => {
     setSupplierQuotes(prev => {
       const next = typeof updateFn === 'function' ? updateFn(prev) : updateFn;
@@ -411,9 +402,12 @@ export const DataProvider = ({ children }) => {
     });
   };
 
-  const saveEconomyHistory = (newEconomy) => {
-    setEconomyHistory(newEconomy);
-    safeLocalStorageSet('@MercadoriaData:economy_history', newEconomy);
+  const saveEconomyHistory = (updateFn) => {
+    setEconomyHistory(prev => {
+      const next = typeof updateFn === 'function' ? updateFn(prev) : updateFn;
+      safeLocalStorageSet('@MercadoriaData:economy_history', next);
+      return next;
+    });
   };
 
   const saveProducts = (updateFn) => {
@@ -457,128 +451,151 @@ export const DataProvider = ({ children }) => {
 
   const addSupplier = (nome, representante, telefone, email, observacao) => {
     if (!nome || !nome.trim()) return;
-    addOrUpdateSupplierContact({ nome, representante, telefone, email, observacao });
+    addOrUpdateSupplierContact({ nome, representante, telefone, email, observacao }, { fromQuote: false });
   };
 
-  const addOrUpdateSupplierContact = async (data) => {
+  const addOrUpdateSupplierContact = async (data, options = {}) => {
+    const { fromQuote = false } = options;
     if (!data || !data.nome || !data.nome.trim()) {
       return { ok: false, error: 'Nome da empresa/fornecedor é obrigatório.', savedLocally: false };
     }
-    const norm = (s) => (s || '').toLowerCase().trim();
+    const norm = (s) => String(s || '').toLowerCase().trim();
+    const digitsOnly = (s) => String(s || '').replace(/\D/g, '');
     const searchName = norm(data.nome);
     const trimmedName = data.nome.trim();
     const trimmedRep = data.representante ? data.representante.trim() : 'Representante de Vendas';
     const trimmedPhone = data.telefone ? data.telefone.trim() : '';
+    const phoneDigits = digitsOnly(trimmedPhone);
     const trimmedEmail = data.email ? data.email.trim() : '';
     const trimmedObs = data.observacao ? data.observacao.trim() : '';
     const tempId = uuidv4();
 
-    let savedLocalItem = null;
-    setSuppliers(prev => {
-      const existingIdx = prev.findIndex(s => norm(s.nome) === searchName || (trimmedPhone && norm(s.telefone) === norm(trimmedPhone)));
-
-      let updatedList = [];
-      if (existingIdx >= 0) {
-        const existing = prev[existingIdx];
-        const updatedItem = {
-          ...existing,
-          nome: trimmedName,
-          representante: trimmedRep || (existing.representante || 'Representante'),
-          telefone: trimmedPhone || (existing.telefone || ''),
-          email: trimmedEmail || (existing.email || ''),
-          observacao: trimmedObs || (existing.observacao || ''),
-          ultimaCotacao: new Date().toISOString(),
-          totalCotacoes: (existing.totalCotacoes || 1) + 1
-        };
-        savedLocalItem = updatedItem;
-        updatedList = [...prev];
-        updatedList[existingIdx] = updatedItem;
-      } else {
-        const newItem = {
-          id: tempId,
-          nome: trimmedName,
-          representante: trimmedRep,
-          telefone: trimmedPhone,
-          email: trimmedEmail,
-          observacao: trimmedObs,
-          dataCadastro: new Date().toISOString(),
-          ultimaCotacao: new Date().toISOString(),
-          totalCotacoes: 1
-        };
-        savedLocalItem = newItem;
-        updatedList = [newItem, ...prev];
+    // Compute updatedList / savedLocalItem OUTSIDE setSuppliers updater (StrictMode safe)
+    const existingIdx = suppliers.findIndex(s => {
+      if (norm(s?.nome) === searchName) return true;
+      if (phoneDigits.length >= 10) {
+        const sDigits = digitsOnly(s?.telefone);
+        return sDigits.length >= 10 && sDigits === phoneDigits;
       }
-
-      safeLocalStorageSet('@MercadoriaData:suppliers', updatedList);
-      return updatedList;
+      return false;
     });
 
-    // Ensure the supplier is removed from deleted_supplier_ids if re-added
+    const existing = existingIdx >= 0 ? suppliers[existingIdx] : null;
+    let savedLocalItem = null;
+    let updatedList = [];
+
+    if (existing) {
+      savedLocalItem = {
+        ...existing,
+        nome: trimmedName,
+        representante: trimmedRep || (existing.representante || 'Representante'),
+        telefone: trimmedPhone || (existing.telefone || ''),
+        email: trimmedEmail || (existing.email || ''),
+        observacao: trimmedObs || (existing.observacao || ''),
+        ultimaCotacao: fromQuote ? new Date().toISOString() : (existing.ultimaCotacao || new Date().toISOString()),
+        totalCotacoes: fromQuote ? (existing.totalCotacoes || 0) + 1 : (existing.totalCotacoes || 1)
+      };
+      updatedList = [...suppliers];
+      updatedList[existingIdx] = savedLocalItem;
+    } else {
+      savedLocalItem = {
+        id: tempId,
+        nome: trimmedName,
+        representante: trimmedRep,
+        telefone: trimmedPhone,
+        email: trimmedEmail,
+        observacao: trimmedObs,
+        dataCadastro: new Date().toISOString(),
+        ultimaCotacao: new Date().toISOString(),
+        totalCotacoes: 1
+      };
+      updatedList = [savedLocalItem, ...suppliers];
+    }
+
+    safeLocalStorageSet('@MercadoriaData:suppliers', updatedList);
+    setSuppliers(updatedList);
+
+    // Remove both existing.id and searchName from deletedSupplierIds when re-adding
+    const idsToRestore = new Set([searchName]);
+    if (existing?.id !== undefined && existing?.id !== null) {
+      idsToRestore.add(existing.id);
+      idsToRestore.add(String(existing.id));
+    }
     setDeletedSupplierIds(prev => {
-      if (!prev.includes(searchName)) return prev;
-      const next = prev.filter(id => id !== searchName);
-      safeLocalStorageSet('@MercadoriaData:deleted_supplier_ids', next);
+      const next = prev.filter(id => !idsToRestore.has(id) && !idsToRestore.has(String(id)));
+      if (next.length !== prev.length) {
+        safeLocalStorageSet('@MercadoriaData:deleted_supplier_ids', next);
+      }
       return next;
     });
 
+    const hasPersistedDbId = Boolean(existing && existing.id && !String(existing.id).startsWith('sup_'));
+    const dbPayload = {
+      nome: trimmedName,
+      representante: trimmedRep,
+      telefone: trimmedPhone
+    };
+
     try {
-      const { data: insertedRows, error } = await supabase
-        .from('suppliers')
-        .insert([{
-          nome: trimmedName,
-          representante: trimmedRep,
-          telefone: trimmedPhone
-        }])
-        .select();
+      const query = hasPersistedDbId
+        ? supabase.from('suppliers').update(dbPayload).eq('id', existing.id).select()
+        : supabase.from('suppliers').insert([dbPayload]).select();
+
+      const { data: resultRows, error } = await query;
 
       if (error) {
-        console.warn('Supabase suppliers insert warning (saved locally):', error);
+        console.warn('Supabase suppliers sync warning (saved locally):', error);
         return { ok: true, savedLocally: true, synced: false, error, data: savedLocalItem };
       }
 
-      if (insertedRows && insertedRows.length > 0) {
-        const dbRow = insertedRows[0];
-        setSuppliers(prev => {
-          const next = prev.map(s =>
-            (s.id === tempId || norm(s.nome) === searchName)
-              ? { ...s, ...dbRow, email: s.email || trimmedEmail, observacao: s.observacao || trimmedObs }
-              : s
-          );
-          safeLocalStorageSet('@MercadoriaData:suppliers', next);
-          return next;
-        });
+      if (resultRows && resultRows.length > 0) {
+        const dbRow = resultRows[0];
+        const targetLocalId = existing ? existing.id : tempId;
+        saveSuppliers(prev => prev.map(s =>
+          (String(s.id) === String(targetLocalId) || norm(s.nome) === searchName)
+            ? { ...s, ...dbRow, email: s.email || trimmedEmail, observacao: s.observacao || trimmedObs }
+            : s
+        ));
         return { ok: true, savedLocally: true, synced: true, error: null, data: dbRow };
       }
 
       return { ok: true, savedLocally: true, synced: true, error: null, data: savedLocalItem };
     } catch (e) {
-      console.warn('Supabase suppliers insert exception (saved locally):', e);
+      console.warn('Supabase suppliers sync exception (saved locally):', e);
       return { ok: true, savedLocally: true, synced: false, error: e, data: savedLocalItem };
     }
   };
 
-  const deleteSupplierContact = (id) => {
-    let supplierToDelete = suppliers.find(s => s.id === id);
-    const deletedIdentifiers = [id];
+  const deleteSupplierContact = async (id) => {
+    const targetIdStr = String(id);
+    const supplierToDelete = suppliers.find(s => String(s.id) === targetIdStr);
+    const deletedIdentifiers = [targetIdStr];
     if (supplierToDelete && supplierToDelete.nome) {
       deletedIdentifiers.push(supplierToDelete.nome.toLowerCase().trim());
     }
 
     setDeletedSupplierIds(prev => {
-      const updatedDel = Array.from(new Set([...prev, ...deletedIdentifiers]));
-      localStorage.setItem('@MercadoriaData:deleted_supplier_ids', JSON.stringify(updatedDel));
+      const updatedDel = Array.from(new Set([...prev.map(String), ...deletedIdentifiers]));
+      safeLocalStorageSet('@MercadoriaData:deleted_supplier_ids', updatedDel);
       return updatedDel;
     });
 
-    setSuppliers(prev => {
-      const updated = prev.filter(s => s.id !== id && (supplierToDelete ? s.nome?.toLowerCase().trim() !== supplierToDelete.nome?.toLowerCase().trim() : true));
-      localStorage.setItem('@MercadoriaData:suppliers', JSON.stringify(updated));
-      return updated;
-    });
+    saveSuppliers(prev => prev.filter(s =>
+      String(s.id) !== targetIdStr &&
+      (supplierToDelete?.nome ? String(s.nome || '').toLowerCase().trim() !== supplierToDelete.nome.toLowerCase().trim() : true)
+    ));
 
     try {
-      supabase.from('suppliers').delete().eq('id', id).then();
-    } catch (e) {}
+      const { error } = await supabase.from('suppliers').delete().eq('id', id);
+      if (error) {
+        console.warn('Supabase delete supplier warning:', error);
+        return { ok: false, error };
+      }
+      return { ok: true, error: null };
+    } catch (e) {
+      console.warn('Supabase delete supplier exception:', e);
+      return { ok: false, error: e };
+    }
   };
 
   const calculateUrgency = (atual, ideal) => {
@@ -668,6 +685,7 @@ export const DataProvider = ({ children }) => {
       } else if (insertedData && insertedData.length > 0) {
         const fullRecord = { ...newRecord, ...insertedData[0] };
         saveRecords(prev => [fullRecord, ...prev.filter(r => r.id !== newRecord.id && r.id !== insertedData[0].id)]);
+        return fullRecord;
       }
     } catch (e) {
       console.warn('Saved record locally (Supabase exception):', e);
@@ -704,26 +722,20 @@ export const DataProvider = ({ children }) => {
 
   const markAsArrived = async (id) => {
     if (!id) return;
+    const now = new Date().toISOString();
     saveRecords(prev => prev.map(r => (r.id === id || String(r.id) === String(id)) ? {
       ...r,
       chegou: true,
-      status_compra: 'Comprou',
-      data_atualizacao: new Date().toISOString()
+      status_compra: r.status_compra || 'Pendente',
+      data_atualizacao: now
     } : r));
     try {
       const numId = Number(id);
       const targetId = !isNaN(numId) && String(numId) === String(id).trim() ? numId : id;
-      const { error } = await supabase.from('records').update({
-        chegou: true,
-        status_compra: 'Comprou',
-        data_atualizacao: new Date().toISOString()
-      }).eq('id', targetId);
+      const updateData = { chegou: true, data_atualizacao: now };
+      const { error } = await supabase.from('records').update(updateData).eq('id', targetId);
       if (error) {
-        await supabase.from('records').update({
-          chegou: true,
-          status_compra: 'Comprou',
-          data_atualizacao: new Date().toISOString()
-        }).eq('id', String(id));
+        await supabase.from('records').update(updateData).eq('id', String(id));
       }
     } catch (e) {}
   };
@@ -732,12 +744,20 @@ export const DataProvider = ({ children }) => {
     if (!id) return;
     saveRecords(prev => prev.filter(r => r.id !== id && String(r.id) !== String(id)));
     try {
-      const { error } = await supabase.from('records').delete().eq('id', id);
-      if (error) console.warn('Supabase delete record warning:', error);
-    } catch (e) {}
+      const numId = Number(id);
+      const targetId = !isNaN(numId) && String(numId) === String(id).trim() ? numId : id;
+      const { error } = await supabase.from('records').delete().eq('id', targetId);
+      if (error) {
+        console.warn('Supabase delete record warning:', error);
+        await supabase.from('records').delete().eq('id', String(id)).catch(() => {});
+      }
+    } catch (e) {
+      console.warn('Supabase delete record exception:', e);
+    }
   };
 
-  const addPurchase = (recordId, fornecedor, valorUnitario, quantidade, prodNomeOverride) => {
+  const addPurchase = (recordId, fornecedor, valorUnitario, quantidade, prodNomeOverride, options = {}) => {
+    const { skipStatusUpdate = false } = options;
     const record = records.find(r => r.id === recordId || String(r.id) === String(recordId));
     const prodNome = prodNomeOverride || (record ? record.produto_nome : 'Produto');
 
@@ -753,28 +773,44 @@ export const DataProvider = ({ children }) => {
     };
 
     savePurchases(prev => [newPurchase, ...prev]);
-    if (recordId) {
+    if (recordId && !skipStatusUpdate) {
       if (appSettings.removeFromShortageWhen === 'comprou') {
         markAsArrived(recordId);
       } else {
         updateRecordStatus(recordId, 'Comprou');
       }
     }
-    // Auto-save supplier
-    addSupplier(fornecedor);
+    // Auto-save supplier only if non-empty
+    if (fornecedor && String(fornecedor).trim()) {
+      addOrUpdateSupplierContact({ nome: fornecedor }, { fromQuote: false });
+    }
     return newPurchase;
   };
 
   const revertPurchaseToRecord = (recordId, currentUser) => {
+    if (!recordId) return { success: false, message: 'Registro inválido.' };
     const record = records.find(r => String(r.id) === String(recordId));
     if (!record) return { success: false, message: 'Registro não encontrado.' };
 
     const norm = (s) => (s || '').toLowerCase().trim();
+    const currentId = currentUser?.uid || currentUser?.id || '';
+    const ownerId = record.vendedor_id || '';
     const currentName = norm(currentUser?.nome || currentUser?.username);
     const ownerName = norm(record.vendedor_nome);
 
-    // STRICT PERMISSION: ONLY the exact seller who created this missing record can revert it! (Admin cannot)
-    const isOwnerSeller = currentName === ownerName;
+    // STRICT PERMISSION: ONLY the exact seller who created this missing record can revert it!
+    let isOwnerSeller = false;
+    if (ownerId && ownerId !== 'u_vendedor_sistema') {
+      isOwnerSeller = Boolean(currentId) && String(currentId) === String(ownerId);
+    } else {
+      if (!currentName || !ownerName) {
+        return {
+          success: false,
+          message: '⚠️ Permissão negada! Não foi possível identificar o vendedor responsável.'
+        };
+      }
+      isOwnerSeller = currentName === ownerName;
+    }
 
     if (!isOwnerSeller) {
       return {
@@ -805,9 +841,9 @@ export const DataProvider = ({ children }) => {
             chegou: false,
             status_compra: 'Pendente',
             data_atualizacao: new Date().toISOString()
-          }).eq('id', String(recordId)).then();
+          }).eq('id', String(recordId)).then().catch(() => {});
         }
-      });
+      }).catch(() => {});
     } catch (e) {}
 
     return { success: true, message: `Mercadoria "${record.produto_nome}" devolvida para a lista de faltas com sucesso!` };
@@ -845,7 +881,8 @@ export const DataProvider = ({ children }) => {
     }
   };
 
-  const submitSupplierQuote = async (quoteData) => {
+  const submitSupplierQuote = async (quoteData, options = {}) => {
+    const { skipAgendaSync = false } = options;
     const dbPayload = {
       store_id: quoteData.storeName || 'Só Madeiras',
       quote_link_id: quoteData.quoteLinkId || 'default',
@@ -878,11 +915,13 @@ export const DataProvider = ({ children }) => {
       ]);
 
       // Auto-register representative contact into contact agenda!
-      addOrUpdateSupplierContact({
-        nome: quoteData.supplierName,
-        representante: quoteData.representativeName || '',
-        telefone: quoteData.supplierPhone || ''
-      });
+      if (!skipAgendaSync) {
+        addOrUpdateSupplierContact({
+          nome: quoteData.supplierName,
+          representante: quoteData.representativeName || '',
+          telefone: quoteData.supplierPhone || ''
+        }, { fromQuote: true });
+      }
 
       return { ok: true, data: savedRow || normalizedQuote, error: null };
     } catch (err) {
@@ -904,7 +943,7 @@ export const DataProvider = ({ children }) => {
         nome: q.supplierName,
         representante: q.representativeName || '',
         telefone: q.supplierPhone || ''
-      });
+      }, { fromQuote: true });
     });
   };
 
@@ -915,13 +954,13 @@ export const DataProvider = ({ children }) => {
     const newEconomyLogs = [];
 
     itemIds.forEach(recordId => {
-      const record = records.find(r => r.id === recordId);
+      const record = records.find(r => String(r.id) === String(recordId));
       if (!record) return;
 
       // Collect all quoted prices for this item
       const itemQuotes = [];
       quotesList.forEach(q => {
-        const itemObj = (q.items || []).find(it => it.id === recordId || it.produto_nome === record.produto_nome);
+        const itemObj = (q.items || []).find(it => String(it.id) === String(recordId) || it.produto_nome === record.produto_nome);
         if (itemObj && itemObj.price && Number(itemObj.price) > 0) {
           itemQuotes.push({
             supplierName: q.supplierName,
@@ -951,6 +990,7 @@ export const DataProvider = ({ children }) => {
         newEconomyLogs.push({
           id: uuidv4(),
           data: new Date().toISOString(),
+          tipo: 'Inteligente',
           produto_nome: record.produto_nome,
           fornecedor_vencedor: cheapest.supplierName,
           quantidade: qty,
@@ -964,7 +1004,7 @@ export const DataProvider = ({ children }) => {
     });
 
     if (newEconomyLogs.length > 0) {
-      saveEconomyHistory([...newEconomyLogs, ...economyHistory]);
+      saveEconomyHistory(prev => [...newEconomyLogs, ...prev]);
     }
 
     return totalEconomiaGerada;
@@ -1034,17 +1074,19 @@ export const DataProvider = ({ children }) => {
   };
 
   const markNotificationAsRead = (id) => {
+    const strId = String(id);
     setReadNotificationIds(prev => {
-      if (prev.includes(id)) return prev;
-      const updated = [...prev, id];
+      if (prev.includes(strId)) return prev;
+      const updated = [...prev, strId];
       safeLocalStorageSet('@MercadoriaData:read_notifications', updated);
       return updated;
     });
   };
 
   const markAllNotificationsAsRead = (ids = []) => {
+    const normalizedIds = ids.map(id => String(id));
     setReadNotificationIds(prev => {
-      const set = new Set([...prev, ...ids]);
+      const set = new Set([...prev.map(String), ...normalizedIds]);
       const updated = Array.from(set);
       safeLocalStorageSet('@MercadoriaData:read_notifications', updated);
       return updated;
@@ -1052,8 +1094,10 @@ export const DataProvider = ({ children }) => {
   };
 
   const toggleNotificationRead = (id) => {
+    const strId = String(id);
     setReadNotificationIds(prev => {
-      const updated = prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id];
+      const normalized = prev.map(String);
+      const updated = normalized.includes(strId) ? normalized.filter(item => item !== strId) : [...normalized, strId];
       safeLocalStorageSet('@MercadoriaData:read_notifications', updated);
       return updated;
     });
