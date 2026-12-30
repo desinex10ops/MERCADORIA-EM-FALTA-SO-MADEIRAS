@@ -2,19 +2,26 @@ import React, { useState } from 'react';
 import Layout from '../components/Layout';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
-import { AlertTriangle, PackageSearch, Activity, Truck, Trophy, X, History, Send, Share2, CheckCheck, Sparkles, Building2, Copy, TrendingDown, Repeat, RefreshCw, FileSpreadsheet, Archive, ArchiveRestore, Trash2 } from 'lucide-react';
+import { AlertTriangle, PackageSearch, Activity, Truck, Trophy, X, History, Send, Share2, CheckCheck, Sparkles, Building2, Copy, TrendingDown, Repeat, RefreshCw, FileSpreadsheet, Archive, ArchiveRestore, Trash2, Plus } from 'lucide-react';
 import { format, parseISO, differenceInDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import QuoteSimulationPanel from '../components/QuoteSimulationPanel';
 import ManualQuoteModal from '../components/ManualQuoteModal';
-import { buildWhatsAppUrl, normStr, smartSearch, formatBRL } from '../lib/formatters';
+import { buildWhatsAppUrl, normStr, smartSearch, formatBRL, parsePrice } from '../lib/formatters';
 
 export default function BuyerDashboard() {
-  const { records, purchases, suppliers, supplierQuotes, updateRecordStatus, getProductPriceStats, getProductPriceHistory, addPurchase, isItemRemovedFromShortage, refreshSupplierQuotes, submitSupplierQuote, addOrUpdateSupplierContact, isQuoteArchived, archiveSupplierQuote, archiveAllSupplierQuotes, unarchiveSupplierQuote, deleteSupplierQuote } = useData();
+  const { records, products, purchases, suppliers, supplierQuotes, updateRecordStatus, getProductPriceStats, getProductPriceHistory, addPurchase, isItemRemovedFromShortage, refreshSupplierQuotes, submitSupplierQuote, addOrUpdateSupplierContact, isQuoteArchived, archiveSupplierQuote, archiveAllSupplierQuotes, unarchiveSupplierQuote, deleteSupplierQuote, addItemToSupplierQuote } = useData();
   const { user } = useAuth();
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
   const [showManualQuoteModal, setShowManualQuoteModal] = useState(false);
   const [quoteViewTab, setQuoteViewTab] = useState('active'); // 'active' | 'archived'
+  const [addItemQuoteTarget, setAddItemQuoteTarget] = useState(null); // quote object
+  const [newItemName, setNewItemName] = useState('');
+  const [newItemQty, setNewItemQty] = useState('1');
+  const [newItemPrice, setNewItemPrice] = useState('');
+  const [newItemUnavail, setNewItemUnavail] = useState(false);
+  const [newItemError, setNewItemError] = useState('');
+  const [isAddingQuoteItem, setIsAddingQuoteItem] = useState(false);
   const isCotador = user?.role === 'cotador';
 
   const activeSupplierQuotes = supplierQuotes.filter(q => !isQuoteArchived(q.id));
@@ -978,8 +985,35 @@ export default function BuyerDashboard() {
 
                           {/* List of Products in this Quote */}
                           <div style={{ background: 'rgba(0,0,0,0.2)', padding: '0.75rem', borderRadius: 'var(--radius-sm)', marginBottom: '1rem' }}>
-                            <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 'bold', marginBottom: '0.5rem', borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '0.3rem' }}>
-                              ITENS ORÇADOS:
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 'bold', marginBottom: '0.5rem', borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '0.3rem' }}>
+                              <span>ITENS ORÇADOS:</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAddItemQuoteTarget(q);
+                                  setNewItemName('');
+                                  setNewItemQty('1');
+                                  setNewItemPrice('');
+                                  setNewItemUnavail(false);
+                                  setNewItemError('');
+                                }}
+                                style={{
+                                  background: 'rgba(16,185,129,0.16)',
+                                  color: 'var(--status-green)',
+                                  border: '1px solid var(--status-green)',
+                                  borderRadius: '4px',
+                                  padding: '0.18rem 0.45rem',
+                                  fontSize: '0.7rem',
+                                  fontWeight: 'bold',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.25rem'
+                                }}
+                                title="Adicionar mais um item manualmente a este orçamento"
+                              >
+                                <Plus size={12} /> Adicionar Item
+                              </button>
                             </div>
                             <div style={{ display: 'grid', gap: '0.5rem' }}>
                               {(q.items || []).map((it, itemIdx) => {
@@ -1513,6 +1547,171 @@ export default function BuyerDashboard() {
                 <Send size={18} /> Enviar via WhatsApp
               </a>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Adicionar Item Manualmente a um Orçamento Existente */}
+      {addItemQuoteTarget && (
+        <div
+          onClick={(e) => { if (e.target === e.currentTarget && !isAddingQuoteItem) setAddItemQuoteTarget(null); }}
+          style={{ position: 'fixed', inset: 0, zIndex: 9998, background: 'rgba(0,0,0,0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}
+        >
+          <div className="glass-panel" style={{ width: '100%', maxWidth: '480px', padding: '1.75rem', background: 'var(--bg-secondary)', position: 'relative' }}>
+            <button
+              type="button"
+              onClick={() => { if (!isAddingQuoteItem) setAddItemQuoteTarget(null); }}
+              style={{ position: 'absolute', top: '14px', right: '14px', background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
+            >
+              <X size={20} />
+            </button>
+
+            <h3 style={{ margin: '0 0 0.25rem 0', display: 'flex', alignItems: 'center', gap: '0.45rem', color: 'var(--status-green)' }}>
+              <Plus size={20} /> Adicionar Item ao Orçamento
+            </h3>
+            <p style={{ margin: '0 0 1.25rem 0', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Fornecedor: <strong style={{ color: 'var(--accent-blue)' }}>{addItemQuoteTarget.supplierName}</strong>
+            </p>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setNewItemError('');
+                const trimmedName = newItemName.trim();
+                if (!trimmedName) {
+                  setNewItemError('Informe o nome do produto.');
+                  return;
+                }
+                const qtyVal = Math.max(1, Number(newItemQty) || 1);
+                let priceVal = null;
+                if (!newItemUnavail) {
+                  priceVal = parsePrice(newItemPrice);
+                  if (priceVal === null) {
+                    setNewItemError('Informe um preço unitário válido (ex: 12,50 ou 1.234,56).');
+                    return;
+                  }
+                }
+
+                // Match existing record/product ID if available for cleaner comparison
+                const recMatch = activeRecords.find(r => normStr(r.produto_nome) === normStr(trimmedName));
+
+                setIsAddingQuoteItem(true);
+                try {
+                  const res = await addItemToSupplierQuote(addItemQuoteTarget.id, {
+                    id: recMatch?.id,
+                    produto_nome: trimmedName,
+                    setor: recMatch?.setor || 'Geral',
+                    quantidade: qtyVal,
+                    price: priceVal,
+                    indisponivel: newItemUnavail
+                  });
+                  if (res && res.ok === false && !res.savedLocally) {
+                    setNewItemError(res.error || 'Erro ao adicionar item.');
+                    return;
+                  }
+                  if (res && res.ok === false && res.savedLocally) {
+                    setQuoteSuccessMsg(`Item "${trimmedName.toUpperCase()}" adicionado localmente ao orçamento de ${addItemQuoteTarget.supplierName} (servidor não permitiu UPDATE no Supabase).`);
+                  } else {
+                    setQuoteSuccessMsg(`Item "${trimmedName.toUpperCase()}" adicionado ao orçamento de ${addItemQuoteTarget.supplierName}!`);
+                  }
+                  setTimeout(() => setQuoteSuccessMsg(''), 4500);
+                  setAddItemQuoteTarget(null);
+                } finally {
+                  setIsAddingQuoteItem(false);
+                }
+              }}
+              style={{ display: 'grid', gap: '0.9rem' }}
+            >
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                  Produto *
+                </label>
+                <input
+                  type="text"
+                  list="quote-add-item-suggestions"
+                  required
+                  placeholder="EX: TÁBUA PINUS 30CM"
+                  value={newItemName}
+                  onChange={(e) => setNewItemName(e.target.value)}
+                  style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
+                />
+                <datalist id="quote-add-item-suggestions">
+                  {Array.from(new Set([
+                    ...activeRecords.map(r => r.produto_nome),
+                    ...products.map(p => p.nome)
+                  ].filter(Boolean))).map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                    Quantidade
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={newItemQty}
+                    onChange={(e) => setNewItemQty(e.target.value)}
+                    style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                    Preço Unit. (R$) *
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    disabled={newItemUnavail}
+                    placeholder="0,00"
+                    value={newItemUnavail ? '' : newItemPrice}
+                    onChange={(e) => setNewItemPrice(e.target.value)}
+                    style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--status-green)', fontWeight: 'bold' }}
+                  />
+                </div>
+              </div>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={newItemUnavail}
+                  onChange={(e) => {
+                    setNewItemUnavail(e.target.checked);
+                    if (e.target.checked) setNewItemPrice('');
+                  }}
+                  style={{ accentColor: 'var(--status-red)' }}
+                />
+                Marcar este item como indisponível neste fornecedor
+              </label>
+
+              {newItemError && (
+                <div className="bg-red-soft" style={{ padding: '0.65rem 0.9rem', borderRadius: 'var(--radius-sm)', fontSize: '0.82rem' }}>
+                  {newItemError}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', marginTop: '0.25rem' }}>
+                <button
+                  type="button"
+                  disabled={isAddingQuoteItem}
+                  onClick={() => setAddItemQuoteTarget(null)}
+                  style={{ padding: '0.65rem 1rem', borderRadius: 'var(--radius-sm)', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-secondary)', cursor: 'pointer' }}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isAddingQuoteItem}
+                  style={{ padding: '0.65rem 1.25rem', borderRadius: 'var(--radius-sm)', background: 'var(--status-green)', border: 'none', color: '#fff', fontWeight: 'bold', cursor: isAddingQuoteItem ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                >
+                  <Plus size={16} /> {isAddingQuoteItem ? 'Adicionando...' : 'Adicionar ao Orçamento'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

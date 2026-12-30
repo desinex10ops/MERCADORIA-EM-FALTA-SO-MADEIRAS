@@ -1151,6 +1151,76 @@ export const DataProvider = ({ children }) => {
     }
   };
 
+  const addItemToSupplierQuote = async (quoteId, newItem) => {
+    if (quoteId === null || quoteId === undefined) {
+      return { ok: false, error: 'ID da cotação inválido.' };
+    }
+    const nome = String(newItem?.produto_nome || '').trim();
+    if (!nome) {
+      return { ok: false, error: 'Informe o nome do produto.' };
+    }
+    const isUnavail = Boolean(newItem?.indisponivel);
+    const priceNum = isUnavail ? null : Number(newItem?.price);
+    if (!isUnavail && (!Number.isFinite(priceNum) || priceNum <= 0)) {
+      return { ok: false, error: 'Informe um preço unitário válido maior que zero.' };
+    }
+    const qtyNum = Math.max(1, Number(newItem?.quantidade) || 1);
+    const strId = String(quoteId);
+    const targetQuote = supplierQuotes.find(q => String(q.id) === strId);
+    if (!targetQuote) {
+      return { ok: false, error: 'Orçamento não encontrado.' };
+    }
+
+    const itemToAdd = {
+      id: newItem?.id || `manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      produto_nome: nome.toUpperCase(),
+      setor: newItem?.setor || 'Geral',
+      quantidade: qtyNum,
+      price: priceNum,
+      indisponivel: isUnavail
+    };
+
+    const updatedItems = [...(targetQuote.items || []), itemToAdd];
+    const totalCents = updatedItems.reduce((acc, it) => {
+      if (it?.indisponivel) return acc;
+      const p = Number(it?.price || 0);
+      const q = Number(it?.quantidade || 1);
+      if (!Number.isFinite(p) || p <= 0) return acc;
+      return acc + Math.round(p * 100) * q;
+    }, 0);
+    const updatedTotal = totalCents / 100;
+
+    saveSupplierQuotes(prev => prev.map(q =>
+      String(q.id) === strId
+        ? { ...q, items: updatedItems, totalValue: updatedTotal }
+        : q
+    ));
+
+    try {
+      const numId = Number(quoteId);
+      const dbTargetId = !isNaN(numId) && String(numId) === strId.trim() ? numId : quoteId;
+      let { error } = await supabase
+        .from('supplier_quotes')
+        .update({ items: updatedItems, total_value: updatedTotal })
+        .eq('id', dbTargetId);
+      if (error && dbTargetId !== strId) {
+        const retry = await supabase
+          .from('supplier_quotes')
+          .update({ items: updatedItems, total_value: updatedTotal })
+          .eq('id', strId);
+        error = retry.error;
+      }
+      if (error) {
+        console.warn('Supabase addItemToSupplierQuote warning:', error);
+        return { ok: false, error, savedLocally: true };
+      }
+      return { ok: true, error: null, savedLocally: true };
+    } catch (err) {
+      console.warn('Supabase addItemToSupplierQuote exception:', err);
+      return { ok: false, error: err, savedLocally: true };
+    }
+  };
+
   const markNotificationAsRead = (id) => {
     const strId = String(id);
     setReadNotificationIds(prev => {
@@ -1208,6 +1278,7 @@ export const DataProvider = ({ children }) => {
       archiveAllSupplierQuotes,
       unarchiveSupplierQuote,
       deleteSupplierQuote,
+      addItemToSupplierQuote,
       approveCheapestQuotes,
       getProductPriceStats,
       getProductPriceHistory,
