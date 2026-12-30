@@ -1,8 +1,9 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useData } from '../context/DataContext';
-import { Hexagon, CheckCircle2, Send, ShoppingBag, Loader2 } from 'lucide-react';
-import { parsePrice, formatBRL } from '../lib/formatters';
+import { Hexagon, CheckCircle2, Send, ShoppingBag, Loader2, Clock, BookmarkPlus, RotateCcw } from 'lucide-react';
+import { parsePrice, formatBRL, normStr } from '../lib/formatters';
+import { loadDraft, saveDraft, clearDraft, hasMeaningfulDraft, formatDraftTime } from '../lib/draftStorage';
 
 export default function SupplierQuotePage() {
   const [searchParams] = useSearchParams();
@@ -37,6 +38,102 @@ export default function SupplierQuotePage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [submitError, setSubmitError] = useState('');
+
+  const draftKey = `@MercadoriaData:draft:supplierQuote:${idParam || itemsParam || normStr(storeName) || 'default'}`;
+  const [pendingDraft, setPendingDraft] = useState(null);
+  const [lastSavedAt, setLastSavedAt] = useState(null);
+  const [hasInteracted, setHasInteracted] = useState(false);
+  const autoSaveTimerRef = useRef(null);
+
+  useEffect(() => {
+    const existing = loadDraft(draftKey);
+    if (existing && hasMeaningfulDraft(existing)) {
+      setPendingDraft(existing);
+      setLastSavedAt(existing.updatedAt || null);
+    }
+  }, [draftKey]);
+
+  useEffect(() => {
+    if (pendingDraft || isSubmitted) return;
+    const payload = {
+      quoteLinkId,
+      supplierName,
+      representativeName,
+      supplierPhone,
+      deliveryDate,
+      paymentTerms,
+      minOrderValue,
+      prices,
+      packModes,
+      packSizes,
+      packPrices,
+      unavailable
+    };
+    if (!hasMeaningfulDraft(payload, ['version', 'updatedAt', 'quoteLinkId'])) return;
+    if (!hasInteracted) setHasInteracted(true);
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(() => {
+      const res = saveDraft(draftKey, payload);
+      if (res.ok) setLastSavedAt(res.updatedAt);
+    }, 600);
+    return () => {
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    };
+  }, [pendingDraft, hasInteracted, isSubmitted, draftKey, quoteLinkId, supplierName, representativeName, supplierPhone, deliveryDate, paymentTerms, minOrderValue, prices, packModes, packSizes, packPrices, unavailable]);
+
+  const handleRestoreDraft = () => {
+    if (!pendingDraft) return;
+    setSupplierName(pendingDraft.supplierName || '');
+    setRepresentativeName(pendingDraft.representativeName || '');
+    setSupplierPhone(pendingDraft.supplierPhone || '');
+    setDeliveryDate(pendingDraft.deliveryDate || '');
+    setPaymentTerms(pendingDraft.paymentTerms || '');
+    setMinOrderValue(pendingDraft.minOrderValue || '');
+    setPrices(pendingDraft.prices || {});
+    setPackModes(pendingDraft.packModes || {});
+    setPackSizes(pendingDraft.packSizes || {});
+    setPackPrices(pendingDraft.packPrices || {});
+    setUnavailable(pendingDraft.unavailable || {});
+    setPendingDraft(null);
+    setHasInteracted(true);
+  };
+
+  const handleDiscardDraft = () => {
+    if (!window.confirm('Descartar o rascunho salvo?')) return;
+    clearDraft(draftKey);
+    setPendingDraft(null);
+    setLastSavedAt(null);
+    setSupplierName('');
+    setRepresentativeName('');
+    setSupplierPhone('');
+    setDeliveryDate('');
+    setPaymentTerms('');
+    setMinOrderValue('');
+    setPrices({});
+    setPackModes({});
+    setPackSizes({});
+    setPackPrices({});
+    setUnavailable({});
+    setHasInteracted(false);
+  };
+
+  const handleManualSaveDraft = () => {
+    const res = saveDraft(draftKey, {
+      quoteLinkId,
+      supplierName,
+      representativeName,
+      supplierPhone,
+      deliveryDate,
+      paymentTerms,
+      minOrderValue,
+      prices,
+      packModes,
+      packSizes,
+      packPrices,
+      unavailable
+    });
+    if (res.ok) setLastSavedAt(res.updatedAt);
+  };
 
   // Find requested records based on itemIds query param (exact match first, then unique prefix >= 6) or all active pending records
   const requestedItems = useMemo(() => {
@@ -204,6 +301,9 @@ export default function SupplierQuotePage() {
         );
         return;
       }
+      clearDraft(draftKey);
+      setPendingDraft(null);
+      setLastSavedAt(null);
       setIsSubmitted(true);
     } catch (err) {
       setSubmitError(
@@ -478,6 +578,46 @@ export default function SupplierQuotePage() {
               {submitError}
             </div>
           )}
+
+          {pendingDraft && (
+            <div style={{ marginBottom: '1rem', padding: '0.8rem 1rem', borderRadius: 'var(--radius-sm, 6px)', background: 'rgba(245,158,11,0.12)', border: '1px solid var(--status-yellow, #f59e0b)', color: '#fef3c7', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', fontSize: '0.85rem' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                <Clock size={15} /> Rascunho salvo em {formatDraftTime(pendingDraft.updatedAt)}. Continuar preenchendo?
+              </span>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <button type="button" onClick={handleRestoreDraft} style={{ padding: '0.35rem 0.75rem', borderRadius: '6px', border: 'none', background: '#f59e0b', color: '#111827', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.8rem' }}>
+                  Restaurar
+                </button>
+                <button type="button" onClick={handleDiscardDraft} style={{ padding: '0.35rem 0.65rem', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.2)', background: 'transparent', color: '#fef3c7', cursor: 'pointer', fontSize: '0.8rem' }}>
+                  Descartar
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '0.75rem' }}>
+            <button
+              type="button"
+              onClick={() => { setHasInteracted(true); handleManualSaveDraft(); }}
+              style={{ padding: '0.55rem 0.9rem', fontSize: '0.82rem', background: 'rgba(255,255,255,0.08)', color: '#fff', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm, 6px)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+            >
+              <BookmarkPlus size={15} /> Salvar Rascunho
+            </button>
+            {lastSavedAt && (
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                Salvo em {formatDraftTime(lastSavedAt)}
+              </span>
+            )}
+            {(lastSavedAt || hasInteracted) && (
+              <button
+                type="button"
+                onClick={handleDiscardDraft}
+                style={{ padding: '0.4rem 0.7rem', fontSize: '0.75rem', background: 'transparent', color: '#fca5a5', border: '1px solid rgba(239,68,68,0.4)', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', marginLeft: 'auto' }}
+              >
+                <RotateCcw size={13} /> Limpar
+              </button>
+            )}
+          </div>
 
           <button 
             type="submit" 

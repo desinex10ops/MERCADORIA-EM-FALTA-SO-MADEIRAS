@@ -1554,7 +1554,6 @@ export default function BuyerDashboard() {
       {/* Modal: Adicionar Item Manualmente a um Orçamento Existente */}
       {addItemQuoteTarget && (
         <div
-          onClick={(e) => { if (e.target === e.currentTarget && !isAddingQuoteItem) setAddItemQuoteTarget(null); }}
           style={{ position: 'fixed', inset: 0, zIndex: 9998, background: 'rgba(0,0,0,0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}
         >
           <div className="glass-panel" style={{ width: '100%', maxWidth: '480px', padding: '1.75rem', background: 'var(--bg-secondary)', position: 'relative' }}>

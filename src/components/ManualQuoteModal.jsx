@@ -1,6 +1,27 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { X, FileSpreadsheet, Save, Loader2, Plus, Trash2, CheckCircle2 } from 'lucide-react';
-import { parsePrice, formatBRL } from '../lib/formatters';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  X,
+  FileSpreadsheet,
+  Save,
+  Loader2,
+  Plus,
+  Trash2,
+  CheckCircle2,
+  Clock,
+  RotateCcw,
+  BookmarkPlus,
+  ClipboardPaste,
+  ChevronDown,
+  ChevronUp,
+  Link2,
+  PlusCircle,
+  Ban,
+  AlertTriangle,
+  Wand2
+} from 'lucide-react';
+import { parsePrice, formatBRL, normStr } from '../lib/formatters';
+import { loadDraft, saveDraft, clearDraft, hasMeaningfulDraft, formatDraftTime } from '../lib/draftStorage';
+import { parsePriceList, matchParsedItemsToRows } from '../lib/priceListParser';
 
 export default function ManualQuoteModal({
   isOpen,
@@ -10,6 +31,8 @@ export default function ManualQuoteModal({
   storeName = 'Só Madeiras',
   onSaveQuote,
 }) {
+  const draftKey = `@MercadoriaData:draft:manualQuote:${normStr(storeName || 'default') || 'default'}`;
+
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
   const [supplierName, setSupplierName] = useState('');
   const [representativeName, setRepresentativeName] = useState('');
@@ -26,6 +49,99 @@ export default function ManualQuoteModal({
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  // Draft state
+  const [pendingDraft, setPendingDraft] = useState(null);
+  const [lastSavedAt, setLastSavedAt] = useState(null);
+  const [draftNotice, setDraftNotice] = useState('');
+  const [hasInteracted, setHasInteracted] = useState(false);
+  const autoSaveTimerRef = useRef(null);
+
+  // Paste list state
+  const [showPastePanel, setShowPastePanel] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [pasteAddExtras, setPasteAddExtras] = useState(true);
+  const [pasteNotice, setPasteNotice] = useState('');
+
+  const buildDraftPayload = useCallback(() => ({
+    selectedSupplierId,
+    supplierName,
+    representativeName,
+    supplierPhone,
+    deliveryDate,
+    paymentTerms,
+    minOrderValue,
+    prices,
+    unavailable,
+    extraItems,
+    newExtraName,
+    newExtraPrice,
+    newExtraQty
+  }), [
+    selectedSupplierId,
+    supplierName,
+    representativeName,
+    supplierPhone,
+    deliveryDate,
+    paymentTerms,
+    minOrderValue,
+    prices,
+    unavailable,
+    extraItems,
+    newExtraName,
+    newExtraPrice,
+    newExtraQty
+  ]);
+
+  const isDirty = useMemo(
+    () => hasMeaningfulDraft(buildDraftPayload(), ['version', 'updatedAt', 'newExtraQty']),
+    [buildDraftPayload]
+  );
+
+  // Check for saved draft whenever modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    setErrorMsg('');
+    setPasteNotice('');
+    setDraftNotice('');
+    setHasInteracted(false);
+
+    const existing = loadDraft(draftKey);
+    if (existing && hasMeaningfulDraft(existing, ['version', 'updatedAt', 'newExtraQty'])) {
+      setPendingDraft(existing);
+      setLastSavedAt(existing.updatedAt || null);
+    } else {
+      setPendingDraft(null);
+    }
+  }, [isOpen, draftKey]);
+
+  // Debounced auto-save when form has meaningful changes
+  useEffect(() => {
+    if (!isOpen || !hasInteracted) return;
+    const payload = buildDraftPayload();
+    if (!hasMeaningfulDraft(payload, ['version', 'updatedAt', 'newExtraQty'])) return;
+
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(() => {
+      const res = saveDraft(draftKey, payload);
+      if (res.ok) setLastSavedAt(res.updatedAt);
+    }, 500);
+
+    return () => {
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    };
+  }, [isOpen, hasInteracted, buildDraftPayload, draftKey]);
+
+  // Flush draft on page unload/refresh
+  useEffect(() => {
+    if (!isOpen) return;
+    const onBeforeUnload = () => {
+      if (!isDirty) return;
+      saveDraft(draftKey, buildDraftPayload());
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isOpen, isDirty, draftKey, buildDraftPayload]);
+
   const resetForm = useCallback(() => {
     setSelectedSupplierId('');
     setSupplierName('');
@@ -41,24 +157,72 @@ export default function ManualQuoteModal({
     setNewExtraPrice('');
     setNewExtraQty('10');
     setErrorMsg('');
+    setPasteText('');
+    setPasteNotice('');
+    setHasInteracted(false);
   }, []);
 
-  const handleClose = useCallback(() => {
+  const handleSaveDraftAndClose = useCallback(() => {
     if (isSaving) return;
-    resetForm();
+    if (isDirty) {
+      const res = saveDraft(draftKey, buildDraftPayload());
+      if (res.ok) setLastSavedAt(res.updatedAt);
+    }
     onClose();
-  }, [isSaving, resetForm, onClose]);
+  }, [isSaving, isDirty, draftKey, buildDraftPayload, onClose]);
 
+  const handleDiscardDraft = useCallback(() => {
+    if (isSaving) return;
+    const hasContent = isDirty || Boolean(pendingDraft);
+    if (hasContent && !window.confirm('Descartar o rascunho salvo? Essa ação não pode ser desfeita.')) {
+      return;
+    }
+    clearDraft(draftKey);
+    setPendingDraft(null);
+    setLastSavedAt(null);
+    resetForm();
+    setDraftNotice('Rascunho descartado.');
+    setTimeout(() => setDraftNotice(''), 3000);
+  }, [isSaving, isDirty, pendingDraft, draftKey, resetForm]);
+
+  const handleRestoreDraft = useCallback(() => {
+    if (!pendingDraft) return;
+    setSelectedSupplierId(pendingDraft.selectedSupplierId || '');
+    setSupplierName(pendingDraft.supplierName || '');
+    setRepresentativeName(pendingDraft.representativeName || '');
+    setSupplierPhone(pendingDraft.supplierPhone || '');
+    setDeliveryDate(pendingDraft.deliveryDate || '');
+    setPaymentTerms(pendingDraft.paymentTerms || '');
+    setMinOrderValue(pendingDraft.minOrderValue || '');
+    setPrices(pendingDraft.prices && typeof pendingDraft.prices === 'object' ? pendingDraft.prices : {});
+    setUnavailable(pendingDraft.unavailable && typeof pendingDraft.unavailable === 'object' ? pendingDraft.unavailable : {});
+    setExtraItems(Array.isArray(pendingDraft.extraItems) ? pendingDraft.extraItems : []);
+    setNewExtraName(pendingDraft.newExtraName || '');
+    setNewExtraPrice(pendingDraft.newExtraPrice || '');
+    setNewExtraQty(pendingDraft.newExtraQty || '10');
+    setLastSavedAt(pendingDraft.updatedAt || null);
+    setPendingDraft(null);
+    setHasInteracted(true);
+    setDraftNotice('Rascunho restaurado!');
+    setTimeout(() => setDraftNotice(''), 3000);
+  }, [pendingDraft]);
+
+  // Escape key preserves draft instead of wiping!
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
-        handleClose();
+        handleSaveDraftAndClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, handleClose]);
+  }, [isOpen, handleSaveDraftAndClose]);
+
+  const markInteracted = () => {
+    if (!hasInteracted) setHasInteracted(true);
+    if (pendingDraft) setPendingDraft(null);
+  };
 
   const rows = useMemo(() => {
     const base = activeRecords.map((r) => ({
@@ -71,6 +235,27 @@ export default function ManualQuoteModal({
     }));
     return [...base, ...extraItems];
   }, [activeRecords, extraItems]);
+
+  // Live preview for pasted price list
+  const pastePreview = useMemo(() => {
+    if (!pasteText.trim()) return null;
+    const { items, ignored } = parsePriceList(pasteText);
+    const matched = matchParsedItemsToRows(items, rows);
+    const autoMatched = matched.filter((m) => m.matchTier === 'auto' && m.status === 'available');
+    const reviewMatched = matched.filter((m) => m.matchTier === 'review');
+    const unavailMatched = matched.filter((m) => m.matchTier === 'auto' && m.status === 'unavailable');
+    const unmatched = matched.filter((m) => m.matchTier === 'unmatched');
+    const unrecognized = ignored.filter((ig) => ig.reason === 'no_price_or_status');
+
+    return {
+      matched,
+      autoCount: autoMatched.length,
+      reviewCount: reviewMatched.length,
+      unavailCount: unavailMatched.length,
+      extrasCount: unmatched.length,
+      unrecognizedCount: unrecognized.length
+    };
+  }, [pasteText, rows]);
 
   const filledCount = useMemo(() => {
     return rows.reduce((acc, row) => {
@@ -92,6 +277,7 @@ export default function ManualQuoteModal({
   if (!isOpen) return null;
 
   const handleSelectSupplier = (supId) => {
+    markInteracted();
     setSelectedSupplierId(supId);
     const sup = suppliers.find((s) => String(s.id) === String(supId));
     if (sup) {
@@ -101,14 +287,79 @@ export default function ManualQuoteModal({
     }
   };
 
+  const handleApplyPastedList = () => {
+    if (!pastePreview) return;
+    markInteracted();
+
+    const nextPrices = { ...prices };
+    const nextUnavail = { ...unavailable };
+    const newExtrasToAdd = [];
+    let appliedCount = 0;
+    let unavailCount = 0;
+    let extraCount = 0;
+
+    pastePreview.matched.forEach((entry, idx) => {
+      if (entry.matchTier === 'auto' && entry.matchedRow) {
+        const targetId = entry.matchedRow.id;
+        if (entry.status === 'unavailable') {
+          nextUnavail[targetId] = true;
+          delete nextPrices[targetId];
+          unavailCount++;
+        } else if (entry.price !== null) {
+          nextPrices[targetId] = entry.price.toFixed(2).replace('.', ',');
+          delete nextUnavail[targetId];
+          appliedCount++;
+        }
+      } else if (pasteAddExtras && (entry.matchTier === 'unmatched' || entry.matchTier === 'review')) {
+        const id = `manual_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
+        newExtrasToAdd.push({
+          id,
+          produto_nome: entry.name.toUpperCase(),
+          setor: 'Geral',
+          quantidade: entry.quantity ? Math.max(1, Math.round(entry.quantity)) : 10
+        });
+        if (entry.status === 'unavailable') {
+          nextUnavail[id] = true;
+          unavailCount++;
+        } else if (entry.price !== null) {
+          nextPrices[id] = entry.price.toFixed(2).replace('.', ',');
+          extraCount++;
+        }
+      }
+    });
+
+    setPrices(nextPrices);
+    setUnavailable(nextUnavail);
+    if (newExtrasToAdd.length > 0) {
+      setExtraItems((prev) => [...prev, ...newExtrasToAdd]);
+    }
+
+    const parts = [];
+    if (appliedCount > 0) parts.push(`${appliedCount} preço(s) preenchido(s)`);
+    if (unavailCount > 0) parts.push(`${unavailCount} indisponível(is)`);
+    if (extraCount > 0) parts.push(`${extraCount} extra(s) adicionado(s)`);
+
+    setPasteNotice(parts.length > 0 ? `Aplicado: ${parts.join(', ')}.` : 'Nenhum preço aplicável encontrado.');
+    if (parts.length > 0) {
+      setPasteText('');
+      setShowPastePanel(false);
+    }
+    setTimeout(() => setPasteNotice(''), 6000);
+  };
+
   const handleAddExtraItem = () => {
+    setErrorMsg('');
     if (!newExtraName.trim()) return;
-    const parsedQty = parseInt(newExtraQty, 10);
-    const qty = Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 10;
+    if (newExtraPrice.trim() && parsePrice(newExtraPrice) === null) {
+      setErrorMsg(`Preço inválido para o item extra "${newExtraName.trim()}". Use ex: 12,50 ou 1.234,56.`);
+      return;
+    }
+    markInteracted();
+    const qtyNum = Math.max(1, Number(newExtraQty) || 10);
     const id = `manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     setExtraItems((prev) => [
       ...prev,
-      { id, produto_nome: newExtraName.trim().toUpperCase(), setor: 'Geral', quantidade: qty }
+      { id, produto_nome: newExtraName.trim().toUpperCase(), setor: 'Geral', quantidade: qtyNum }
     ]);
     if (newExtraPrice.trim()) {
       setPrices((prev) => ({ ...prev, [id]: newExtraPrice.trim() }));
@@ -118,18 +369,14 @@ export default function ManualQuoteModal({
     setNewExtraQty('10');
   };
 
-  const handleUpdateExtraQty = (id, rawQty) => {
-    const parsed = parseInt(rawQty, 10);
-    setExtraItems((prev) =>
-      prev.map((item) =>
-        item.id === id
-          ? { ...item, quantidade: rawQty === '' ? '' : (Number.isFinite(parsed) && parsed > 0 ? parsed : 1) }
-          : item
-      )
-    );
+  const handleUpdateExtraQty = (id, qtyRaw) => {
+    markInteracted();
+    const qtyNum = Math.max(1, Number(qtyRaw) || 1);
+    setExtraItems((prev) => prev.map((item) => (item.id === id ? { ...item, quantidade: qtyNum } : item)));
   };
 
   const handleRemoveExtra = (id) => {
+    markInteracted();
     setExtraItems((prev) => prev.filter((item) => item.id !== id));
     setPrices((prev) => {
       const next = { ...prev };
@@ -144,7 +391,16 @@ export default function ManualQuoteModal({
   };
 
   const handleToggleUnavailable = (id, checked) => {
-    setUnavailable((prev) => ({ ...prev, [id]: checked }));
+    markInteracted();
+    setUnavailable((prev) => {
+      const next = { ...prev };
+      if (checked) {
+        next[id] = true;
+      } else {
+        delete next[id];
+      }
+      return next;
+    });
     if (checked) {
       setPrices((prev) => {
         const next = { ...prev };
@@ -163,48 +419,50 @@ export default function ManualQuoteModal({
       return;
     }
 
-    const trimmedMinOrder = minOrderValue.trim();
-    const parsedMinOrder = trimmedMinOrder ? parsePrice(trimmedMinOrder) : 0;
-    if (trimmedMinOrder && parsedMinOrder === null) {
-      setErrorMsg('O valor de Pedido Mínimo informado é inválido.');
+    if (minOrderValue.trim() && parsePrice(minOrderValue) === null) {
+      setErrorMsg('Valor de Pedido Mínimo inválido. Use ex: 1.500,00 ou deixe em branco.');
       return;
     }
 
     const invalidProducts = [];
-    const quoteItems = rows
-      .map((row) => {
-        const isUnavail = Boolean(unavailable[row.id]);
-        if (isUnavail) {
-          return {
-            id: row.id,
-            produto_nome: row.produto_nome,
-            setor: row.setor || 'Geral',
-            quantidade: Number(row.quantidade) > 0 ? Number(row.quantidade) : 10,
-            price: null,
-            indisponivel: true
-          };
-        }
-        const rawPrice = prices[row.id];
-        const hasText = rawPrice !== undefined && rawPrice !== null && String(rawPrice).trim() !== '';
-        if (!hasText) return null;
-        const price = parsePrice(rawPrice);
-        if (price === null) {
-          invalidProducts.push(row.produto_nome);
-          return null;
-        }
-        return {
+    const quoteItems = [];
+
+    for (const row of rows) {
+      const isUnavail = Boolean(unavailable[row.id]);
+      if (isUnavail) {
+        quoteItems.push({
           id: row.id,
           produto_nome: row.produto_nome,
           setor: row.setor || 'Geral',
-          quantidade: Number(row.quantidade) > 0 ? Number(row.quantidade) : 10,
-          price,
-          indisponivel: false
-        };
-      })
-      .filter(Boolean);
+          quantidade: Number(row.quantidade || 10),
+          price: null,
+          indisponivel: true
+        });
+        continue;
+      }
+
+      const rawPrice = prices[row.id];
+      const hasRawInput = rawPrice !== undefined && rawPrice !== null && String(rawPrice).trim() !== '';
+      if (!hasRawInput) continue;
+
+      const parsed = parsePrice(rawPrice);
+      if (parsed === null) {
+        invalidProducts.push(row.produto_nome);
+        continue;
+      }
+
+      quoteItems.push({
+        id: row.id,
+        produto_nome: row.produto_nome,
+        setor: row.setor || 'Geral',
+        quantidade: Number(row.quantidade || 10),
+        price: parsed,
+        indisponivel: false
+      });
+    }
 
     if (invalidProducts.length > 0) {
-      setErrorMsg(`Preço inválido em: ${invalidProducts.join(', ')}. Use valores positivos como 12,50 ou 1.234,56.`);
+      setErrorMsg(`Valor inválido nos seguintes produto(s): ${invalidProducts.join(', ')}. Use ex: 12,50 ou 1.234,56.`);
       return;
     }
 
@@ -221,7 +479,7 @@ export default function ManualQuoteModal({
       supplierPhone: supplierPhone.trim(),
       deliveryDate: deliveryDate || null,
       paymentTerms: paymentTerms.trim().toUpperCase(),
-      minOrderValue: parsedMinOrder || 0,
+      minOrderValue: minOrderValue.trim() ? (parsePrice(minOrderValue) || 0) : 0,
       items: quoteItems,
       totalValue: Math.round(totalEstimate * 100) / 100,
       timestamp: new Date().toISOString(),
@@ -243,6 +501,10 @@ export default function ManualQuoteModal({
         return;
       }
 
+      // Clear draft ONLY after successful save!
+      clearDraft(draftKey);
+      setPendingDraft(null);
+      setLastSavedAt(null);
       resetForm();
       onClose();
     } catch (err) {
@@ -252,11 +514,14 @@ export default function ManualQuoteModal({
     }
   };
 
+  const canApplyPaste =
+    pastePreview &&
+    (pastePreview.autoCount > 0 ||
+      pastePreview.unavailCount > 0 ||
+      (pasteAddExtras && (pastePreview.extrasCount > 0 || pastePreview.reviewCount > 0)));
+
   return (
     <div
-      onClick={(e) => {
-        if (e.target === e.currentTarget) handleClose();
-      }}
       style={{
         position: 'fixed',
         inset: 0,
@@ -270,10 +535,9 @@ export default function ManualQuoteModal({
     >
       <div
         className="glass-panel"
-        onClick={(e) => e.stopPropagation()}
         style={{
           width: '100%',
-          maxWidth: '900px',
+          maxWidth: '920px',
           maxHeight: '92vh',
           overflowY: 'auto',
           padding: '1.75rem',
@@ -283,9 +547,10 @@ export default function ManualQuoteModal({
       >
         <button
           type="button"
-          onClick={handleClose}
+          onClick={handleSaveDraftAndClose}
           disabled={isSaving}
-          aria-label="Fechar modal"
+          aria-label="Salvar rascunho e fechar"
+          title="Salva o rascunho automaticamente e fecha"
           style={{
             position: 'absolute',
             top: '14px',
@@ -299,14 +564,123 @@ export default function ManualQuoteModal({
           <X size={22} />
         </button>
 
-        <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: '0 0 0.25rem 0', color: 'var(--status-green)' }}>
-          <FileSpreadsheet size={22} /> Lançar Cotação Manual (Folha / WhatsApp)
-        </h3>
-        <p style={{ margin: '0 0 1.25rem 0', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-          Quando o representante mandar uma folha, foto ou mensagem com os valores, digite os preços aqui. Ele entra na mesma comparação e simulação dos links!
-        </p>
+        {/* Header Row */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', flexWrap: 'wrap', paddingRight: '2rem', marginBottom: '0.75rem' }}>
+          <div>
+            <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: '0 0 0.25rem 0', color: 'var(--status-green)' }}>
+              <FileSpreadsheet size={22} /> Lançar Cotação Manual (Folha / WhatsApp)
+            </h3>
+            <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+              Rascunho automático ativo — mesmo se fechar sem querer, nada é perdido!
+            </p>
+          </div>
 
-        <form onSubmit={handleSubmit} style={{ display: 'grid', gap: '1.25rem' }}>
+          {(lastSavedAt || isDirty) && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              {lastSavedAt && (
+                <span
+                  className="bg-yellow-soft"
+                  style={{
+                    borderRadius: 'var(--radius-full)',
+                    padding: '0.28rem 0.65rem',
+                    fontSize: '0.75rem',
+                    fontWeight: 600,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem'
+                  }}
+                >
+                  <Clock size={13} /> Rascunho salvo ({formatDraftTime(lastSavedAt)})
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleDiscardDraft}
+                disabled={isSaving}
+                style={{
+                  background: 'transparent',
+                  border: '1px solid var(--status-red-transparent)',
+                  color: 'var(--status-red)',
+                  borderRadius: 'var(--radius-full)',
+                  padding: '0.28rem 0.65rem',
+                  fontSize: '0.75rem',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.3rem',
+                  fontWeight: 600
+                }}
+              >
+                <RotateCcw size={13} /> Descartar Rascunho
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Restore Draft Banner */}
+        {pendingDraft && (
+          <div
+            className="bg-yellow-soft"
+            style={{
+              padding: '0.8rem 1rem',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid var(--status-yellow)',
+              marginBottom: '1rem',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '0.75rem',
+              fontSize: '0.85rem'
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', color: 'var(--text-primary)' }}>
+              <Clock size={16} color="var(--status-yellow)" />
+              Rascunho salvo em <strong>{formatDraftTime(pendingDraft.updatedAt)}</strong> encontrado. Deseja continuar de onde parou?
+            </span>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={handleRestoreDraft}
+                style={{
+                  padding: '0.4rem 0.85rem',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--status-yellow)',
+                  border: 'none',
+                  color: '#111827',
+                  fontWeight: 'bold',
+                  fontSize: '0.8rem',
+                  cursor: 'pointer'
+                }}
+              >
+                Restaurar Rascunho
+              </button>
+              <button
+                type="button"
+                onClick={handleDiscardDraft}
+                style={{
+                  padding: '0.4rem 0.75rem',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'transparent',
+                  border: '1px solid var(--border-color)',
+                  color: 'var(--text-secondary)',
+                  fontSize: '0.8rem',
+                  cursor: 'pointer'
+                }}
+              >
+                Descartar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {draftNotice && (
+          <div className="bg-green-soft" style={{ padding: '0.55rem 0.9rem', borderRadius: 'var(--radius-sm)', fontSize: '0.82rem', marginBottom: '0.9rem', fontWeight: 600 }}>
+            {draftNotice}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} style={{ display: 'grid', gap: '1.15rem' }}>
           {/* Quick select from agenda */}
           {suppliers.length > 0 && (
             <div>
@@ -346,8 +720,8 @@ export default function ManualQuoteModal({
                 required
                 placeholder="EX: MADEIREIRA SILVA"
                 value={supplierName}
-                onChange={(e) => setSupplierName(e.target.value)}
-                style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: '#fff' }}
+                onChange={(e) => { markInteracted(); setSupplierName(e.target.value); }}
+                style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', textTransform: 'uppercase' }}
               />
             </div>
 
@@ -359,8 +733,8 @@ export default function ManualQuoteModal({
                 type="text"
                 placeholder="EX: CARLOS"
                 value={representativeName}
-                onChange={(e) => setRepresentativeName(e.target.value)}
-                style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: '#fff' }}
+                onChange={(e) => { markInteracted(); setRepresentativeName(e.target.value); }}
+                style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', textTransform: 'uppercase' }}
               />
             </div>
 
@@ -372,8 +746,8 @@ export default function ManualQuoteModal({
                 type="text"
                 placeholder="(79) 99999-9999"
                 value={supplierPhone}
-                onChange={(e) => setSupplierPhone(e.target.value)}
-                style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: '#fff' }}
+                onChange={(e) => { markInteracted(); setSupplierPhone(e.target.value); }}
+                style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
               />
             </div>
 
@@ -384,8 +758,8 @@ export default function ManualQuoteModal({
               <input
                 type="date"
                 value={deliveryDate}
-                onChange={(e) => setDeliveryDate(e.target.value)}
-                style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: '#fff' }}
+                onChange={(e) => { markInteracted(); setDeliveryDate(e.target.value); }}
+                style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
               />
             </div>
 
@@ -397,8 +771,8 @@ export default function ManualQuoteModal({
                 type="text"
                 placeholder="EX: 30/60 DDL"
                 value={paymentTerms}
-                onChange={(e) => setPaymentTerms(e.target.value.toUpperCase())}
-                style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: '#fff' }}
+                onChange={(e) => { markInteracted(); setPaymentTerms(e.target.value); }}
+                style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', textTransform: 'uppercase' }}
               />
             </div>
 
@@ -409,63 +783,221 @@ export default function ManualQuoteModal({
               <input
                 type="text"
                 inputMode="decimal"
-                placeholder="EX: 300,00"
+                placeholder="EX: 1.500,00"
                 value={minOrderValue}
-                onChange={(e) => setMinOrderValue(e.target.value)}
-                style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: '#fff' }}
+                onChange={(e) => { markInteracted(); setMinOrderValue(e.target.value); }}
+                style={{ width: '100%', padding: '0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
               />
             </div>
+          </div>
+
+          {/* Expandable "Colar Lista de Preços" Panel */}
+          <div>
+            {!showPastePanel ? (
+              <button
+                type="button"
+                onClick={() => setShowPastePanel(true)}
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '0.65rem 0.9rem',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--btn-glass-bg)',
+                  border: '1px dashed var(--accent-blue)',
+                  color: 'var(--text-primary)',
+                  cursor: 'pointer'
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600, fontSize: '0.88rem' }}>
+                  <ClipboardPaste size={16} color="var(--accent-blue)" />
+                  Colar Lista de Preços
+                  <span style={{ color: 'var(--text-secondary)', fontWeight: 400, fontSize: '0.8rem' }}>
+                    (WhatsApp, texto ou planilha)
+                  </span>
+                </span>
+                <ChevronDown size={16} color="var(--text-secondary)" />
+              </button>
+            ) : (
+              <div
+                style={{
+                  border: '1px solid var(--border-color)',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--input-bg)',
+                  padding: '0.9rem',
+                  display: 'grid',
+                  gap: '0.75rem'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700, fontSize: '0.88rem', color: 'var(--text-primary)' }}>
+                    <ClipboardPaste size={16} color="var(--accent-blue)" /> Colar Lista de Preços
+                  </span>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    {pasteText && (
+                      <button
+                        type="button"
+                        onClick={() => setPasteText('')}
+                        style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', fontSize: '0.78rem', cursor: 'pointer' }}
+                      >
+                        Limpar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowPastePanel(false)}
+                      style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
+                      title="Fechar painel"
+                    >
+                      <ChevronUp size={16} />
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={5}
+                  className="no-uppercase"
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  placeholder={`Cole uma linha por produto. Ex:\nPREGO 18X27 - 24,50\nCIMENTO CP-II 50KG   36,90\nPARAFUSO SEXT. 1/4: INDISPONIVEL\nTABUA PINUS 3M | 15 un | R$ 28,00`}
+                  style={{
+                    width: '100%',
+                    resize: 'vertical',
+                    minHeight: '110px',
+                    padding: '0.65rem 0.75rem',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-color)',
+                    color: 'var(--text-primary)',
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    fontSize: '0.82rem',
+                    lineHeight: 1.5,
+                    textTransform: 'none'
+                  }}
+                />
+
+                {pastePreview && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
+                    <span
+                      className="bg-green-soft"
+                      style={{ padding: '0.25rem 0.6rem', borderRadius: 'var(--radius-full)', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', opacity: pastePreview.autoCount > 0 ? 1 : 0.45 }}
+                    >
+                      <Link2 size={13} /> {pastePreview.autoCount} vinculados à lista
+                    </span>
+                    <span
+                      style={{ padding: '0.25rem 0.6rem', borderRadius: 'var(--radius-full)', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', background: 'rgba(59,130,246,0.15)', color: 'var(--accent-blue)', opacity: pasteAddExtras && (pastePreview.extrasCount + pastePreview.reviewCount) > 0 ? 1 : 0.45 }}
+                    >
+                      <PlusCircle size={13} /> {pastePreview.extrasCount + pastePreview.reviewCount} novos extras
+                    </span>
+                    <span
+                      className="bg-red-soft"
+                      style={{ padding: '0.25rem 0.6rem', borderRadius: 'var(--radius-full)', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', opacity: pastePreview.unavailCount > 0 ? 1 : 0.45 }}
+                    >
+                      <Ban size={13} /> {pastePreview.unavailCount} indisponíveis
+                    </span>
+                    <span
+                      className="bg-yellow-soft"
+                      style={{ padding: '0.25rem 0.6rem', borderRadius: 'var(--radius-full)', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', opacity: pastePreview.unrecognizedCount > 0 ? 1 : 0.45 }}
+                    >
+                      <AlertTriangle size={13} /> {pastePreview.unrecognizedCount} não reconhecidos
+                    </span>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', paddingTop: '0.2rem' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.82rem', color: 'var(--text-primary)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={pasteAddExtras}
+                      onChange={(e) => setPasteAddExtras(e.target.checked)}
+                      style={{ accentColor: 'var(--accent-blue)', width: '16px', height: '16px', cursor: 'pointer' }}
+                    />
+                    Adicionar itens não encontrados como extras
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={!canApplyPaste}
+                    onClick={handleApplyPastedList}
+                    style={{
+                      background: 'var(--accent-blue)',
+                      color: '#fff',
+                      border: 'none',
+                      borderRadius: 'var(--radius-sm)',
+                      padding: '0.55rem 1rem',
+                      fontWeight: 600,
+                      fontSize: '0.84rem',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      cursor: canApplyPaste ? 'pointer' : 'not-allowed',
+                      opacity: canApplyPaste ? 1 : 0.5
+                    }}
+                  >
+                    <Wand2 size={16} /> Aplicar Preços ao Formulário
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {pasteNotice && (
+              <div className="bg-green-soft" style={{ marginTop: '0.5rem', padding: '0.55rem 0.9rem', borderRadius: 'var(--radius-sm)', fontSize: '0.82rem', fontWeight: 600 }}>
+                {pasteNotice}
+              </div>
+            )}
           </div>
 
           {/* Fast price input table */}
           <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
               <thead>
-                <tr style={{ background: 'rgba(255,255,255,0.04)', borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)', textAlign: 'left' }}>
+                <tr style={{ background: 'var(--input-bg)', borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)', textAlign: 'left' }}>
                   <th style={{ padding: '0.65rem 0.75rem' }}>Produto</th>
-                  <th style={{ padding: '0.65rem', width: '96px', textAlign: 'center' }}>Qtd</th>
+                  <th style={{ padding: '0.65rem', width: '90px', textAlign: 'center' }}>Qtd</th>
                   <th style={{ padding: '0.65rem', width: '150px', textAlign: 'right' }}>Valor Unit. (R$)</th>
-                  <th style={{ padding: '0.65rem', width: '120px', textAlign: 'center' }}>Indisponível</th>
-                  <th style={{ padding: '0.65rem', width: '48px' }} />
+                  <th style={{ padding: '0.65rem', width: '110px', textAlign: 'center' }}>Indisponível</th>
+                  <th style={{ padding: '0.65rem', width: '44px' }} />
                 </tr>
               </thead>
               <tbody>
                 {rows.length === 0 ? (
                   <tr>
                     <td colSpan={5} style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                      Nenhum item na lista de falta. Adicione produtos extras abaixo.
+                      Nenhum item na lista de falta. Cole uma lista acima ou adicione produtos extras abaixo.
                     </td>
                   </tr>
                 ) : (
                   rows.map((row) => {
                     const isExtra = String(row.id).startsWith('manual_');
                     const isUnavail = Boolean(unavailable[row.id]);
+                    const rawVal = prices[row.id] || '';
+                    const isInvalid = !isUnavail && String(rawVal).trim() !== '' && parsePrice(rawVal) === null;
                     return (
-                      <tr key={row.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
-                        <td style={{ padding: '0.55rem 0.75rem', color: '#fff', fontWeight: 500 }}>
+                      <tr key={row.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                        <td style={{ padding: '0.55rem 0.75rem', color: 'var(--text-primary)', fontWeight: 500 }}>
                           {row.produto_nome}
                         </td>
-                        <td style={{ padding: '0.45rem 0.65rem', textAlign: 'center' }}>
+                        <td style={{ padding: '0.45rem 0.5rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
                           {isExtra ? (
                             <input
                               type="number"
                               min="1"
+                              step="1"
                               value={row.quantidade}
                               onChange={(e) => handleUpdateExtraQty(row.id, e.target.value)}
-                              aria-label={`Quantidade de ${row.produto_nome}`}
                               style={{
-                                width: '70px',
-                                padding: '0.4rem 0.4rem',
+                                width: '64px',
+                                padding: '0.35rem 0.45rem',
                                 textAlign: 'center',
                                 borderRadius: 'var(--radius-sm)',
                                 background: 'var(--input-bg)',
                                 border: '1px solid var(--border-color)',
-                                color: '#fff',
-                                fontWeight: 600
+                                color: 'var(--text-primary)'
                               }}
                             />
                           ) : (
-                            <span style={{ color: 'var(--text-secondary)' }}>{row.quantidade}</span>
+                            `${row.quantidade} un`
                           )}
                         </td>
                         <td style={{ padding: '0.45rem 0.65rem', textAlign: 'right' }}>
@@ -474,16 +1006,19 @@ export default function ManualQuoteModal({
                             inputMode="decimal"
                             disabled={isUnavail}
                             placeholder="0,00"
-                            value={isUnavail ? '' : (prices[row.id] || '')}
-                            onChange={(e) => setPrices((prev) => ({ ...prev, [row.id]: e.target.value }))}
+                            value={isUnavail ? '' : rawVal}
+                            onChange={(e) => {
+                              markInteracted();
+                              setPrices((prev) => ({ ...prev, [row.id]: e.target.value }));
+                            }}
                             style={{
                               width: '120px',
                               padding: '0.45rem 0.6rem',
                               textAlign: 'right',
                               borderRadius: 'var(--radius-sm)',
-                              background: isUnavail ? 'rgba(255,255,255,0.03)' : 'var(--input-bg)',
-                              border: '1px solid var(--border-color)',
-                              color: 'var(--status-green)',
+                              background: isUnavail ? 'transparent' : 'var(--input-bg)',
+                              border: `1px solid ${isInvalid ? 'var(--status-red)' : 'var(--border-color)'}`,
+                              color: isInvalid ? 'var(--status-red)' : 'var(--status-green)',
                               fontWeight: 'bold'
                             }}
                           />
@@ -522,29 +1057,30 @@ export default function ManualQuoteModal({
               type="text"
               placeholder="Adicionar outro produto da folha (opcional)..."
               value={newExtraName}
-              onChange={(e) => setNewExtraName(e.target.value)}
-              style={{ flex: '1 1 240px', padding: '0.55rem 0.75rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: '#fff' }}
+              onChange={(e) => { markInteracted(); setNewExtraName(e.target.value); }}
+              style={{ flex: '1 1 220px', padding: '0.55rem 0.75rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
             />
             <input
               type="number"
               min="1"
+              step="1"
               placeholder="Qtd"
               value={newExtraQty}
-              onChange={(e) => setNewExtraQty(e.target.value)}
-              style={{ width: '80px', padding: '0.55rem 0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: '#fff' }}
+              onChange={(e) => { markInteracted(); setNewExtraQty(e.target.value); }}
+              style={{ width: '76px', padding: '0.55rem 0.6rem', textAlign: 'center', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
             />
             <input
               type="text"
               inputMode="decimal"
               placeholder="Preço (R$)"
               value={newExtraPrice}
-              onChange={(e) => setNewExtraPrice(e.target.value)}
-              style={{ width: '120px', padding: '0.55rem 0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: '#fff' }}
+              onChange={(e) => { markInteracted(); setNewExtraPrice(e.target.value); }}
+              style={{ width: '120px', padding: '0.55rem 0.65rem', borderRadius: 'var(--radius-sm)', background: 'var(--input-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
             />
             <button
               type="button"
               onClick={handleAddExtraItem}
-              style={{ padding: '0.55rem 0.9rem', borderRadius: 'var(--radius-sm)', background: 'var(--btn-glass-bg)', border: '1px solid var(--border-color)', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem', fontWeight: 'bold' }}
+              style={{ padding: '0.55rem 0.9rem', borderRadius: 'var(--radius-sm)', background: 'var(--btn-glass-bg)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem', fontWeight: 'bold' }}
             >
               <Plus size={16} /> Incluir
             </button>
@@ -567,32 +1103,43 @@ export default function ManualQuoteModal({
               </span>
             </div>
 
-            <div style={{ display: 'flex', gap: '0.6rem' }}>
+            <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
               <button
                 type="button"
-                onClick={handleClose}
+                onClick={handleSaveDraftAndClose}
                 disabled={isSaving}
-                style={{ padding: '0.75rem 1.2rem', borderRadius: 'var(--radius-sm)', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-secondary)', cursor: isSaving ? 'not-allowed' : 'pointer' }}
+                style={{
+                  padding: '0.7rem 1.05rem',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--btn-glass-bg)',
+                  border: '1px solid var(--border-color)',
+                  color: 'var(--text-primary)',
+                  fontWeight: 600,
+                  cursor: isSaving ? 'not-allowed' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem'
+                }}
               >
-                Cancelar
+                <BookmarkPlus size={16} /> Salvar e Fechar (Rascunho)
               </button>
               <button
                 type="submit"
                 disabled={isSaving}
                 style={{
-                  padding: '0.75rem 1.4rem',
+                  padding: '0.7rem 1.35rem',
                   borderRadius: 'var(--radius-sm)',
                   background: 'var(--status-green)',
                   border: 'none',
                   color: '#fff',
                   fontWeight: 'bold',
                   cursor: isSaving ? 'wait' : 'pointer',
-                  display: 'flex',
+                  display: 'inline-flex',
                   alignItems: 'center',
                   gap: '0.45rem'
                 }}
               >
-                {isSaving ? <Loader2 size={17} /> : <Save size={17} />}
+                {isSaving ? <Loader2 size={17} className="spinner" /> : <Save size={17} />}
                 {isSaving ? 'Salvando...' : 'Salvar Cotação na Comparação'}
               </button>
             </div>
