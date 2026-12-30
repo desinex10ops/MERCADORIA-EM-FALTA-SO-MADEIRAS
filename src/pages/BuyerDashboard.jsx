@@ -174,14 +174,32 @@ export default function BuyerDashboard() {
   };
 
   const handleGenerateQuoteForSelection = () => {
-    const idsToQuote = selectedItemIds.length > 0 ? selectedItemIds : activeRecords.map(r => r.id);
-    if (idsToQuote.length === 0) {
+    const pendingItems = activeRecords.filter(r => r.status_compra !== 'Comprou' && r.status_compra !== 'Comprado');
+    const allIdsToQuote = selectedItemIds.length > 0 ? selectedItemIds : pendingItems.map(r => r.id);
+    if (allIdsToQuote.length === 0) {
       alert('Nenhum item pendente para cotar.');
       return;
     }
-    const storeParam = encodeURIComponent(user?.loja || 'Só Madeiras');
-    const quoteId = `quote_${Date.now()}`;
-    const url = `${window.location.origin}/cotacao-fornecedor?items=${idsToQuote.join(',')}&store=${storeParam}&id=${quoteId}`;
+    const quoteId = Date.now().toString(36).slice(-6);
+    const params = new URLSearchParams();
+    params.set('id', quoteId);
+
+    const store = user?.loja || 'Só Madeiras';
+    if (store && store !== 'Só Madeiras') {
+      params.set('store', store);
+    }
+
+    // Only include items param when a specific subset is selected (keeps URL very short!)
+    const isAllSelected = selectedItemIds.length === 0 || (pendingItems.length > 0 && selectedItemIds.length >= pendingItems.length);
+    if (!isAllSelected) {
+      const shortIds = selectedItemIds.map(id => {
+        const s = String(id);
+        return s.length > 12 ? s.slice(0, 8) : s;
+      });
+      params.set('items', shortIds.join(','));
+    }
+
+    const url = `${window.location.origin}/cotacao-fornecedor?${params.toString()}`;
     setGeneratedQuoteUrl(url);
     setShowQuoteModal(true);
   };

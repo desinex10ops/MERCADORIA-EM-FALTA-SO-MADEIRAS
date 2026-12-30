@@ -7,7 +7,7 @@ export default function SupplierQuotePage() {
   const [searchParams] = useSearchParams();
   const { records, submitSupplierQuote, loading } = useData();
 
-  const storeName = searchParams.get('store') || 'Controle de Faltas';
+  const storeName = searchParams.get('store') || 'Só Madeiras';
   const itemsParam = searchParams.get('items') || '';
   const itemIds = useMemo(
     () => (itemsParam ? itemsParam.split(',').map(id => id.trim()).filter(Boolean) : []),
@@ -31,12 +31,14 @@ export default function SupplierQuotePage() {
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [submitError, setSubmitError] = useState('');
 
-  // Find requested records based on itemIds query param or fallback active missing records
+  // Find requested records based on itemIds query param (supports full IDs and short prefixes) or all active pending records
   const requestedItems = useMemo(() => {
     if (itemIds.length > 0) {
-      return records.filter(r => itemIds.includes(String(r.id)));
+      return records.filter(r =>
+        itemIds.some(tok => String(r.id) === tok || (tok.length >= 6 && String(r.id).startsWith(tok)))
+      );
     }
-    return records.filter(r => !r.chegou && r.status_compra !== 'Comprou' && r.status_compra !== 'Comprado').slice(0, 10);
+    return records.filter(r => !r.chegou && r.status_compra !== 'Comprou' && r.status_compra !== 'Comprado');
   }, [records, itemIds]);
 
   const handlePriceChange = (id, val) => {
