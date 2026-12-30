@@ -319,7 +319,8 @@ const normalizeSpecValue = (tok) => {
   const m = tok.match(/^(\d+(?:\.\d+)?)([a-z]*)$/);
   if (!m) return tok;
   const num = parseFloat(m[1]);
-  return Number.isFinite(num) ? `${num}${m[2]}` : tok;
+  const canonUnit = m[2] ? (UNIT_CANON[m[2]] || m[2]) : '';
+  return Number.isFinite(num) ? `${num}${canonUnit}` : tok;
 };
 
 const extractFeatures = (rawName) => {
@@ -328,9 +329,9 @@ const extractFeatures = (rawName) => {
 
   s = s.replace(/(\d+),(\d+)/g, '$1.$2');
   s = s.replace(/(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/g, '$1x$2');
-  // Attach spaced units to preceding number: "50 g" -> "50g"
+  // Canonicalize attached or spaced units: "500mt" -> "500m", "50 g" -> "50g", "1,6mm" -> "1.6mm"
   s = s.replace(
-    /(\d+(?:\.\d+)?)\s+(gr|g|gramas?|kg|kgs|kilos?|quilos?|ml|mls|lts?|litros?|l|mm|cm|mts?|metros?|m|pol)\b/g,
+    /(\d+(?:\.\d+)?)\s*(gr|g|gramas?|kg|kgs|kilos?|quilos?|ml|mls|lts?|litros?|l|mm|cm|mts?|metros?|m|pol)\b/g,
     (_, num, unit) => `${num}${UNIT_CANON[unit] || unit}`
   );
   s = s.replace(/[^a-z0-9./x\s]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -415,11 +416,14 @@ const scoreFeatures = (q, c) => {
     }
 
     const sameSet = qSpecSet.size === cSpecSet.size && overlap.length === qSpecSet.size;
-    specScore = sameSet ? 1.0 : 0.45;
-    if (!sameSet) capScore = 0.72;
+    // Allow shortage item's specs to be a clean subset of supplier's specs
+    // (e.g. "ARAME FARPADO 500MT" matched by "ARAME GERDAU FARPADO GIR 500MT 1,6MM")
+    const candidateSpecsContainedInQuery = Array.from(cSpecSet).every((t) => qSpecSet.has(t));
+    specScore = sameSet ? 1.0 : (candidateSpecsContainedInQuery ? 0.9 : 0.45);
+    if (!sameSet && !candidateSpecsContainedInQuery) capScore = 0.78;
   } else if (q.specTokens.length > 0 || c.specTokens.length > 0) {
-    specScore = 0.45;
-    capScore = 0.72;
+    specScore = 0.55;
+    capScore = 0.78;
   }
 
   // Exact word set + spec set match (order-invariant)
@@ -443,6 +447,7 @@ const scoreFeatures = (q, c) => {
   if (qHits === 0) return 0;
 
   let cSum = 0;
+  let cHits = 0;
   for (const cw of c.wordTokens) {
     let best = 0;
     for (const qw of q.wordTokens) {
@@ -450,13 +455,21 @@ const scoreFeatures = (q, c) => {
       if (sim > best) best = sim;
     }
     cSum += best;
+    if (best >= 0.78) cHits++;
   }
 
   const recall = qSum / q.wordTokens.length;
   const precision = cSum / c.wordTokens.length;
+  const allCandidateWordsPresent = cHits === c.wordTokens.length;
   const f1 = recall + precision > 0 ? (2 * recall * precision) / (recall + precision) : 0;
   const jaccard = qHits / Math.max(q.wordTokens.length, c.wordTokens.length);
-  const wordScore = 0.65 * f1 + 0.35 * jaccard;
+  let wordScore = 0.65 * f1 + 0.35 * jaccard;
+
+  // Boost when ALL descriptive words from the shortage item exist in the supplier line
+  // (handles supplier adding brand/model like GERDAU, CELITE, PIANOX, GIR, etc.)
+  if (allCandidateWordsPresent && c.wordTokens.length >= 2) {
+    wordScore = Math.max(wordScore, 0.88);
+  }
 
   let score =
     q.specTokens.length > 0 && c.specTokens.length > 0

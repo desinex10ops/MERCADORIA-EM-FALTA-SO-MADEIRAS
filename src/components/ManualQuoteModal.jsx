@@ -59,7 +59,8 @@ export default function ManualQuoteModal({
   // Paste list state
   const [showPastePanel, setShowPastePanel] = useState(false);
   const [pasteText, setPasteText] = useState('');
-  const [pasteAddExtras, setPasteAddExtras] = useState(true);
+  const [pasteAddExtras, setPasteAddExtras] = useState(false);
+  const [pasteOverrides, setPasteOverrides] = useState({}); // { [lineNumber]: rowId | '__extra__' | '__ignore__' }
   const [pasteNotice, setPasteNotice] = useState('');
 
   const buildDraftPayload = useCallback(() => ({
@@ -240,22 +241,34 @@ export default function ManualQuoteModal({
   const pastePreview = useMemo(() => {
     if (!pasteText.trim()) return null;
     const { items, ignored } = parsePriceList(pasteText);
-    const matched = matchParsedItemsToRows(items, rows);
-    const autoMatched = matched.filter((m) => m.matchTier === 'auto' && m.status === 'available');
-    const reviewMatched = matched.filter((m) => m.matchTier === 'review');
-    const unavailMatched = matched.filter((m) => m.matchTier === 'auto' && m.status === 'unavailable');
-    const unmatched = matched.filter((m) => m.matchTier === 'unmatched');
-    const unrecognized = ignored.filter((ig) => ig.reason === 'no_price_or_status');
+    const matched = matchParsedItemsToRows(items, rows).map((m) => {
+      const override = pasteOverrides[m.lineNumber];
+      let targetChoice = override;
+      if (!targetChoice) {
+        if (m.matchedRow && (m.matchTier === 'auto' || m.matchTier === 'review')) {
+          targetChoice = String(m.matchedRow.id);
+        } else {
+          targetChoice = pasteAddExtras ? '__extra__' : '__ignore__';
+        }
+      }
+      return { ...m, targetChoice };
+    });
+
+    const linkedCount = matched.filter((m) => m.targetChoice !== '__extra__' && m.targetChoice !== '__ignore__' && m.status === 'available').length;
+    const unavailCount = matched.filter((m) => m.targetChoice !== '__ignore__' && m.status === 'unavailable').length;
+    const extrasCount = matched.filter((m) => m.targetChoice === '__extra__' && m.status === 'available').length;
+    const ignoredChoiceCount = matched.filter((m) => m.targetChoice === '__ignore__').length;
+    const unrecognizedCount = ignored.filter((ig) => ig.reason === 'no_price_or_status').length;
 
     return {
       matched,
-      autoCount: autoMatched.length,
-      reviewCount: reviewMatched.length,
-      unavailCount: unavailMatched.length,
-      extrasCount: unmatched.length,
-      unrecognizedCount: unrecognized.length
+      autoCount: linkedCount,
+      unavailCount,
+      extrasCount,
+      ignoredChoiceCount,
+      unrecognizedCount
     };
-  }, [pasteText, rows]);
+  }, [pasteText, rows, pasteOverrides, pasteAddExtras]);
 
   const filledCount = useMemo(() => {
     return rows.reduce((acc, row) => {
@@ -299,18 +312,10 @@ export default function ManualQuoteModal({
     let extraCount = 0;
 
     pastePreview.matched.forEach((entry, idx) => {
-      if (entry.matchTier === 'auto' && entry.matchedRow) {
-        const targetId = entry.matchedRow.id;
-        if (entry.status === 'unavailable') {
-          nextUnavail[targetId] = true;
-          delete nextPrices[targetId];
-          unavailCount++;
-        } else if (entry.price !== null) {
-          nextPrices[targetId] = entry.price.toFixed(2).replace('.', ',');
-          delete nextUnavail[targetId];
-          appliedCount++;
-        }
-      } else if (pasteAddExtras && (entry.matchTier === 'unmatched' || entry.matchTier === 'review')) {
+      const choice = entry.targetChoice;
+      if (!choice || choice === '__ignore__') return;
+
+      if (choice === '__extra__') {
         const id = `manual_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
         newExtrasToAdd.push({
           id,
@@ -325,6 +330,20 @@ export default function ManualQuoteModal({
           nextPrices[id] = entry.price.toFixed(2).replace('.', ',');
           extraCount++;
         }
+        return;
+      }
+
+      const targetRow = rows.find((r) => String(r.id) === String(choice));
+      if (!targetRow) return;
+      const targetId = targetRow.id;
+      if (entry.status === 'unavailable') {
+        nextUnavail[targetId] = true;
+        delete nextPrices[targetId];
+        unavailCount++;
+      } else if (entry.price !== null) {
+        nextPrices[targetId] = entry.price.toFixed(2).replace('.', ',');
+        delete nextUnavail[targetId];
+        appliedCount++;
       }
     });
 
@@ -335,13 +354,14 @@ export default function ManualQuoteModal({
     }
 
     const parts = [];
-    if (appliedCount > 0) parts.push(`${appliedCount} preço(s) preenchido(s)`);
+    if (appliedCount > 0) parts.push(`${appliedCount} preço(s) vinculados`);
     if (unavailCount > 0) parts.push(`${unavailCount} indisponível(is)`);
     if (extraCount > 0) parts.push(`${extraCount} extra(s) adicionado(s)`);
 
-    setPasteNotice(parts.length > 0 ? `Aplicado: ${parts.join(', ')}.` : 'Nenhum preço aplicável encontrado.');
+    setPasteNotice(parts.length > 0 ? `Aplicado: ${parts.join(', ')}.` : 'Nenhum preço aplicável selecionado.');
     if (parts.length > 0) {
       setPasteText('');
+      setPasteOverrides({});
       setShowPastePanel(false);
     }
     setTimeout(() => setPasteNotice(''), 6000);
@@ -516,9 +536,7 @@ export default function ManualQuoteModal({
 
   const canApplyPaste =
     pastePreview &&
-    (pastePreview.autoCount > 0 ||
-      pastePreview.unavailCount > 0 ||
-      (pasteAddExtras && (pastePreview.extrasCount > 0 || pastePreview.reviewCount > 0)));
+    (pastePreview.autoCount > 0 || pastePreview.unavailCount > 0 || pastePreview.extrasCount > 0);
 
   return (
     <div
@@ -878,30 +896,87 @@ export default function ManualQuoteModal({
                 />
 
                 {pastePreview && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
-                    <span
-                      className="bg-green-soft"
-                      style={{ padding: '0.25rem 0.6rem', borderRadius: 'var(--radius-full)', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', opacity: pastePreview.autoCount > 0 ? 1 : 0.45 }}
-                    >
-                      <Link2 size={13} /> {pastePreview.autoCount} vinculados à lista
-                    </span>
-                    <span
-                      style={{ padding: '0.25rem 0.6rem', borderRadius: 'var(--radius-full)', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', background: 'rgba(59,130,246,0.15)', color: 'var(--accent-blue)', opacity: pasteAddExtras && (pastePreview.extrasCount + pastePreview.reviewCount) > 0 ? 1 : 0.45 }}
-                    >
-                      <PlusCircle size={13} /> {pastePreview.extrasCount + pastePreview.reviewCount} novos extras
-                    </span>
-                    <span
-                      className="bg-red-soft"
-                      style={{ padding: '0.25rem 0.6rem', borderRadius: 'var(--radius-full)', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', opacity: pastePreview.unavailCount > 0 ? 1 : 0.45 }}
-                    >
-                      <Ban size={13} /> {pastePreview.unavailCount} indisponíveis
-                    </span>
-                    <span
-                      className="bg-yellow-soft"
-                      style={{ padding: '0.25rem 0.6rem', borderRadius: 'var(--radius-full)', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', opacity: pastePreview.unrecognizedCount > 0 ? 1 : 0.45 }}
-                    >
-                      <AlertTriangle size={13} /> {pastePreview.unrecognizedCount} não reconhecidos
-                    </span>
+                  <div style={{ display: 'grid', gap: '0.65rem' }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
+                      <span
+                        className="bg-green-soft"
+                        style={{ padding: '0.25rem 0.6rem', borderRadius: 'var(--radius-full)', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', opacity: pastePreview.autoCount > 0 ? 1 : 0.45 }}
+                      >
+                        <Link2 size={13} /> {pastePreview.autoCount} vinculados à lista
+                      </span>
+                      <span
+                        style={{ padding: '0.25rem 0.6rem', borderRadius: 'var(--radius-full)', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', background: 'rgba(59,130,246,0.15)', color: 'var(--accent-blue)', opacity: pastePreview.extrasCount > 0 ? 1 : 0.45 }}
+                      >
+                        <PlusCircle size={13} /> {pastePreview.extrasCount} novos extras
+                      </span>
+                      <span
+                        className="bg-red-soft"
+                        style={{ padding: '0.25rem 0.6rem', borderRadius: 'var(--radius-full)', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', opacity: pastePreview.unavailCount > 0 ? 1 : 0.45 }}
+                      >
+                        <Ban size={13} /> {pastePreview.unavailCount} indisponíveis
+                      </span>
+                      <span
+                        className="bg-yellow-soft"
+                        style={{ padding: '0.25rem 0.6rem', borderRadius: 'var(--radius-full)', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', opacity: (pastePreview.ignoredChoiceCount + pastePreview.unrecognizedCount) > 0 ? 1 : 0.45 }}
+                      >
+                        <AlertTriangle size={13} /> {pastePreview.ignoredChoiceCount + pastePreview.unrecognizedCount} ignorados
+                      </span>
+                    </div>
+
+                    {pastePreview.matched.length > 0 && (
+                      <div style={{ maxHeight: '220px', overflowY: 'auto', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', background: 'var(--bg-secondary)', padding: '0.5rem', display: 'grid', gap: '0.45rem' }}>
+                        <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', fontWeight: 600, padding: '0 0.25rem' }}>
+                          Confira o vínculo antes de aplicar (se mudar a marca, basta escolher o produto da sua lista):
+                        </div>
+                        {pastePreview.matched.map((entry) => {
+                          const isLinked = entry.targetChoice !== '__extra__' && entry.targetChoice !== '__ignore__';
+                          return (
+                            <div
+                              key={entry.lineNumber}
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'minmax(160px, 1.1fr) auto minmax(180px, 1.2fr)',
+                                gap: '0.5rem',
+                                alignItems: 'center',
+                                padding: '0.4rem 0.5rem',
+                                borderRadius: '6px',
+                                background: isLinked ? 'rgba(16,185,129,0.08)' : 'rgba(255,255,255,0.03)',
+                                border: `1px solid ${isLinked ? 'rgba(16,185,129,0.35)' : 'var(--border-color)'}`,
+                                fontSize: '0.78rem'
+                              }}
+                            >
+                              <div style={{ color: 'var(--text-primary)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={entry.name}>
+                                {entry.name}
+                              </div>
+                              <div style={{ color: entry.status === 'unavailable' ? 'var(--status-red)' : 'var(--status-green)', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                                {entry.status === 'unavailable' ? 'Indisp.' : formatBRL(entry.price)}
+                              </div>
+                              <select
+                                value={entry.targetChoice}
+                                onChange={(e) => setPasteOverrides((prev) => ({ ...prev, [entry.lineNumber]: e.target.value }))}
+                                style={{
+                                  width: '100%',
+                                  padding: '0.32rem 0.45rem',
+                                  borderRadius: '4px',
+                                  background: 'var(--input-bg)',
+                                  border: '1px solid var(--border-color)',
+                                  color: 'var(--text-primary)',
+                                  fontSize: '0.76rem'
+                                }}
+                              >
+                                <option value="__ignore__">— Ignorar (não criar)</option>
+                                <option value="__extra__">➕ Criar como item extra</option>
+                                {rows.map((r) => (
+                                  <option key={r.id} value={String(r.id)}>
+                                    ✓ {r.produto_nome}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
 
